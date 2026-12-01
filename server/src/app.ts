@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import { Server as SocketServer } from 'socket.io';
 import { createDatabase } from './db/database.js';
 import { AppRepository } from './db/repositories.js';
@@ -85,13 +88,14 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use('/api/updater', createUpdaterRouter(repo, updater));
 
   // Serve client production build if available
-  const clientDist = path.resolve(process.cwd(), '..', 'client', 'dist');
-  const clientDistAlt = path.resolve(process.cwd(), 'client', 'dist');
-  const staticDir = fs.existsSync(clientDist)
-    ? clientDist
-    : fs.existsSync(clientDistAlt)
-      ? clientDistAlt
-      : null;
+  const staticCandidates = [
+    process.env.WA_GEMINI_STATIC_DIR?.trim(),
+    path.resolve(__dirname, '..', '..', '..', 'client', 'dist'),
+    path.resolve(process.cwd(), '..', 'client', 'dist'),
+    path.resolve(process.cwd(), 'client', 'dist'),
+  ].filter((p): p is string => Boolean(p));
+
+  const staticDir = staticCandidates.find((p) => fs.existsSync(path.join(p, 'index.html'))) || null;
 
   if (staticDir) {
     app.use(express.static(staticDir));

@@ -1,22 +1,36 @@
 import dotenv from 'dotenv';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createApp } from './app.js';
+import { resolveDataDir } from './db/database.js';
 
+const customDataEnv = path.join(resolveDataDir(), '.env');
+if (fs.existsSync(customDataEnv)) {
+  dotenv.config({ path: customDataEnv });
+}
 dotenv.config({ path: path.resolve(process.cwd(), '..', '.env') });
 dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3001;
+const HOST = process.env.HOST?.trim();
 const { server, whatsapp, orchestrator, workspaceSync, db } = createApp();
 
-server.listen(PORT, () => {
-  console.log(`WA-Gemini server listening on http://localhost:${PORT}`);
+const onListening = () => {
+  const hostLabel = HOST || 'localhost';
+  console.log(`WA-Gemini server listening on http://${hostLabel}:${PORT}`);
   workspaceSync.startAutoSyncScheduler();
   if (whatsapp.hasSavedAuth()) {
     whatsapp.connect().catch((err) => {
       console.error('Auto-reconnect WhatsApp failed:', err);
     });
   }
-});
+};
+
+if (HOST) {
+  server.listen(PORT, HOST, onListening);
+} else {
+  server.listen(PORT, onListening);
+}
 
 const shutdown = async () => {
   orchestrator.clearAllTimers();

@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
@@ -10,11 +9,10 @@ import makeWASocket, {
   type WASocket,
 } from '@whiskeysockets/baileys';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PROJECT_ROOT = path.resolve(__dirname, '..', '..', '..');
 import pino from 'pino';
 import QRCode from 'qrcode';
 import type { Server as SocketServer } from 'socket.io';
+import { resolveDataDir } from '../db/database.js';
 import type { AppRepository } from '../db/repositories.js';
 import type { WhatsAppGatewayInterface } from './orchestrator.js';
 
@@ -53,7 +51,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
 
   constructor(
     private readonly repo: AppRepository,
-    private readonly authDir: string = path.join(PROJECT_ROOT, 'data', 'wa-auth'),
+    private readonly authDir: string = path.join(resolveDataDir(), 'wa-auth'),
   ) {}
 
   attachSocketServer(io: SocketServer) {

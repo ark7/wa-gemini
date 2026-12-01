@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { resolveDataDir } from '../db/database.js';
 import type { AppRepository } from '../db/repositories.js';
 
 const execFileAsync = promisify(execFile);
@@ -288,9 +289,13 @@ export class UpdaterService {
   }
 
   private createPreUpdateBackup(): string | null {
-    const dbPath = path.join(this.projectRoot, 'data', 'wa-gemini.db');
+    const baseDataDir =
+      this.projectRoot === DEFAULT_PROJECT_ROOT
+        ? resolveDataDir()
+        : path.join(this.projectRoot, 'data');
+    const dbPath = path.join(baseDataDir, 'wa-gemini.db');
     if (!fs.existsSync(dbPath)) return null;
-    const backupDir = path.join(this.projectRoot, 'data', 'pre-update-backups');
+    const backupDir = path.join(baseDataDir, 'pre-update-backups');
     fs.mkdirSync(backupDir, { recursive: true });
     const dest = path.join(
       backupDir,

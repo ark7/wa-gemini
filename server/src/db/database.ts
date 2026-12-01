@@ -9,6 +9,14 @@ import type { StyleProfile } from '../types.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..', '..');
 
+export function resolveDataDir(): string {
+  const custom = process.env.WA_GEMINI_DATA_DIR?.trim();
+  if (custom) {
+    return path.resolve(custom);
+  }
+  return path.join(PROJECT_ROOT, 'data');
+}
+
 export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
   db.exec('BEGIN');
   try {
@@ -22,7 +30,7 @@ export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
 }
 
 export function createDatabase(dbPath?: string): DatabaseSync {
-  const resolvedPath = dbPath || path.join(PROJECT_ROOT, 'data', 'wa-gemini.db');
+  const resolvedPath = dbPath || path.join(resolveDataDir(), 'wa-gemini.db');
   if (resolvedPath !== ':memory:') {
     fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
   }
