@@ -1,0 +1,286 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  CheckCircle2,
+  Loader2,
+  LogOut,
+  MessageSquarePlus,
+  QrCode,
+  RefreshCw,
+  Smartphone,
+  WifiOff,
+} from 'lucide-react';
+import { api } from '../lib/api';
+import type { WhatsAppStatus } from '../types';
+
+interface WhatsAppConnectViewProps {
+  waStatus: WhatsAppStatus;
+  onStatusChange: (status: WhatsAppStatus) => void;
+  onOpenChat: (jid: string) => void;
+}
+
+export function WhatsAppConnectView({
+  waStatus,
+  onStatusChange,
+  onOpenChat,
+}: WhatsAppConnectViewProps) {
+  const [loading, setLoading] = useState(false);
+  const [simPhone, setSimPhone] = useState('6281299887766');
+  const [simName, setSimName] = useState('Budi Santoso');
+  const [simText, setSimText] = useState(
+    'Halo kak, boleh info harga paket paling laris dan apakah ada promo hari ini?',
+  );
+  const [simLoading, setSimLoading] = useState(false);
+  const [simFeedback, setSimFeedback] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (waStatus.status !== 'connecting' && waStatus.status !== 'qr') return;
+    const timer = setInterval(() => {
+      api.getWhatsappStatus().then(onStatusChange).catch(() => {});
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [waStatus.status, onStatusChange]);
+
+  const handleConnect = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await api.connectWhatsapp();
+      onStatusChange(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memulai koneksi');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await api.logoutWhatsapp();
+      onStatusChange(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memutuskan tautan');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSimulate = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!simPhone.trim() || !simName.trim() || !simText.trim()) return;
+    setSimLoading(true);
+    setSimFeedback(null);
+    setError(null);
+    try {
+      const res = await api.simulateIncoming({
+        phone: simPhone.trim(),
+        name: simName.trim(),
+        text: simText.trim(),
+        immediate: true,
+      });
+      setSimFeedback(`Pesan simulasi masuk untuk ${res.conversation.name}!`);
+      onOpenChat(res.conversation.jid);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengirim simulasi');
+    } finally {
+      setSimLoading(false);
+    }
+  };
+
+  return (
+    <div className="h-full overflow-y-auto p-6">
+      <div className="mx-auto max-w-5xl space-y-6">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-900">Tautkan WhatsApp Web</h2>
+          <p className="text-sm text-slate-500">
+            Scan QR Code dari aplikasi WhatsApp di HP Anda agar AI dan Supervisor bisa membaca &
+            membalas pesan secara real-time.
+          </p>
+        </div>
+
+        {error && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            {error}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          {/* QR Code Card */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <QrCode className="h-5 w-5 text-emerald-600" />
+                <h3 className="font-semibold text-slate-900">Perangkat Tertaut (Multi-Device)</h3>
+              </div>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                  waStatus.status === 'connected'
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : waStatus.status === 'qr'
+                      ? 'bg-amber-100 text-amber-700'
+                      : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {waStatus.status.toUpperCase()}
+              </span>
+            </div>
+
+            <div className="mt-6 flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6">
+              {waStatus.status === 'connected' && waStatus.account ? (
+                <div className="space-y-3 text-center">
+                  <CheckCircle2 className="mx-auto h-14 w-14 text-emerald-600" />
+                  <div>
+                    <p className="text-lg font-bold text-slate-900">WhatsApp Web Terhubung</p>
+                    <p className="text-sm text-slate-600">
+                      Akun: <strong>{waStatus.account.name}</strong> (+{waStatus.account.phone})
+                    </p>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Sesi tersimpan otomatis. Pesan pribadi masuk akan diproses di Inbox Chat.
+                  </p>
+                </div>
+              ) : waStatus.qrDataUrl ? (
+                <div className="space-y-3 text-center">
+                  <img
+                    src={waStatus.qrDataUrl}
+                    alt="WhatsApp Web QR Code"
+                    className="mx-auto h-64 w-64 rounded-xl border border-slate-200 bg-white p-2 shadow-xs"
+                  />
+                  <p className="text-xs font-medium text-slate-600">
+                    Buka WhatsApp di HP → Titik Tiga / Pengaturan → Perangkat Tertaut → Tautkan
+                    Perangkat
+                  </p>
+                </div>
+              ) : waStatus.status === 'connecting' ? (
+                <div className="space-y-3 py-10 text-center">
+                  <Loader2 className="mx-auto h-10 w-10 animate-spin text-emerald-600" />
+                  <p className="text-sm text-slate-600">Menyiapkan sesi & QR Code WhatsApp...</p>
+                </div>
+              ) : (
+                <div className="space-y-3 py-10 text-center">
+                  <WifiOff className="mx-auto h-10 w-10 text-slate-400" />
+                  <p className="text-sm text-slate-600">Belum terhubung ke WhatsApp Web.</p>
+                  {waStatus.lastError && (
+                    <p className="text-xs text-rose-600">{waStatus.lastError}</p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex flex-wrap gap-3">
+              {waStatus.status !== 'connected' ? (
+                <button
+                  onClick={handleConnect}
+                  disabled={loading}
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {loading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-4 w-4" />
+                  )}
+                  {waStatus.qrDataUrl ? 'Muat Ulang QR' : 'Tampilkan QR Code'}
+                </button>
+              ) : (
+                <button
+                  onClick={handleLogout}
+                  disabled={loading}
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  <LogOut className="h-4 w-4" />
+                  Putuskan Tautan (Logout)
+                </button>
+              )}
+            </div>
+
+            <div className="mt-5 rounded-xl bg-slate-50 p-4 text-xs text-slate-600">
+              <p className="font-semibold text-slate-800">Guardrails Keamanan Bawaan:</p>
+              <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                <li>Hanya memproses chat pribadi (1-on-1), mengabaikan grup & status.</li>
+                <li>Pesan beruntun dari customer digabungkan otomatis (debounce) sebelum dibalas.</li>
+                <li>Gunakan tombol Master AI di sidebar kiri untuk pause darurat kapan saja.</li>
+              </ul>
+            </div>
+          </div>
+
+          {/* Simulator Card */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+            <div className="flex items-center gap-2.5">
+              <Smartphone className="h-5 w-5 text-indigo-600" />
+              <div>
+                <h3 className="font-semibold text-slate-900">Simulator Pesan Customer</h3>
+                <p className="text-xs text-slate-500">
+                  Uji langsung alur AI, RAG, Mixing Directive, Pelabelan Leads & Tab Belum Dijawab
+                  tanpa scan HP dulu.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleSimulate} className="mt-5 space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Nomor HP Simulasi
+                  </label>
+                  <input
+                    type="text"
+                    value={simPhone}
+                    onChange={(e) => setSimPhone(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                    placeholder="62812..."
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Nama Customer
+                  </label>
+                  <input
+                    type="text"
+                    value={simName}
+                    onChange={(e) => setSimName(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                    placeholder="Budi Santoso"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Isi Pesan Customer
+                </label>
+                <textarea
+                  rows={4}
+                  value={simText}
+                  onChange={(e) => setSimText(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                  placeholder="Ketik pertanyaan produk, harga, atau keberatan..."
+                />
+              </div>
+
+              {simFeedback && (
+                <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+                  {simFeedback}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={simLoading}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {simLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <MessageSquarePlus className="h-4 w-4" />
+                )}
+                Kirim Pesan Simulasi & Buka Inbox
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

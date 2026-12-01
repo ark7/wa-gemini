@@ -1,0 +1,15 @@
+{
+  "name": "wa-gemini",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WhatsApp Web AI Sales & Supervisor Workspace with BYOK LLM, RAG, Mixing Directive, and Persona Training",
+  "scripts": {
+    "dev": "concurrently -n server,client -c cyan,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "start": "node server/dist/index.js",
+    "test": "npm --prefix server test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

@@ -1,0 +1,139 @@
+import { useCallback, useEffect, useState } from 'react';
+import { api } from './lib/api';
+import { getSocket } from './lib/socket';
+import type { DashboardSummary, MaskedSettings, WhatsAppStatus } from './types';
+import { Sidebar, type NavTab } from './components/Sidebar';
+import { DashboardView } from './components/DashboardView';
+import { InboxView } from './components/InboxView';
+import { PersonaTrainerView } from './components/PersonaTrainerView';
+import { LeadsView } from './components/LeadsView';
+import { KnowledgeView } from './components/KnowledgeView';
+import { WhatsAppConnectView } from './components/WhatsAppConnectView';
+import { SettingsView } from './components/SettingsView';
+import { SetupGuideView } from './components/SetupGuideView';
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [selectedJid, setSelectedJid] = useState<string | null>(null);
+  const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [waStatus, setWaStatus] = useState<WhatsAppStatus>({
+    status: 'disconnected',
+    qrDataUrl: null,
+    account: null,
+    lastError: null,
+  });
+  const [settings, setSettings] = useState<MaskedSettings | null>(null);
+  const [refreshSignal, setRefreshSignal] = useState(0);
+
+  const refreshGlobal = useCallback(async () => {
+    try {
+      const [sum, wa, set] = await Promise.all([
+        api.getDashboardSummary(),
+        api.getWhatsappStatus(),
+        api.getSettings(),
+      ]);
+      setSummary(sum);
+      setWaStatus(wa);
+      setSettings(set.settings);
+    } catch {
+      // ignore transient startup poll errors
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshGlobal();
+    const socket = getSocket();
+
+    const bump = () => {
+      setRefreshSignal((n) => n + 1);
+      api.getDashboardSummary().then(setSummary).catch(() => {});
+    };
+
+    socket.on('wa:status', (status: WhatsAppStatus) => setWaStatus(status));
+    socket.on('wa:qr', (qrDataUrl: string) =>
+      setWaStatus((prev) => ({ ...prev, status: 'qr', qrDataUrl })),
+    );
+    socket.on('wa:connected', (account: { phone: string; name: string }) =>
+      setWaStatus({ status: 'connected', qrDataUrl: null, account, lastError: null }),
+    );
+    socket.on('message:new', bump);
+    socket.on('chat:updated', bump);
+    socket.on('draft:new', bump);
+
+    return () => {
+      socket.off('wa:status');
+      socket.off('wa:qr');
+      socket.off('wa:connected');
+      socket.off('message:new', bump);
+      socket.off('chat:updated', bump);
+      socket.off('draft:new', bump);
+    };
+  }, [refreshGlobal]);
+
+  const handleOpenChat = (jid: string) => {
+    setSelectedJid(jid);
+    setActiveTab('inbox');
+  };
+
+  const handleToggleAiMaster = async () => {
+    if (!settings) return;
+    const nextVal = settings.ai_enabled === 'true' ? 'false' : 'true';
+    const res = await api.updateSettings({ ai_enabled: nextVal });
+    setSettings(res.settings);
+  };
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-900">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        unansweredCount={summary?.kpis.unansweredCount || 0}
+        waStatus={waStatus}
+        settings={settings}
+        onToggleAiMaster={handleToggleAiMaster}
+      />
+
+      <main className="min-w-0 flex-1 overflow-hidden">
+        {activeTab === 'dashboard' && (
+          <DashboardView
+            summary={summary}
+            waStatus={waStatus}
+            onOpenChat={handleOpenChat}
+            onNavigate={setActiveTab}
+          />
+        )}
+        {activeTab === 'inbox' && (
+          <InboxView
+            selectedJid={selectedJid}
+            onSelectJid={setSelectedJid}
+            refreshSignal={refreshSignal}
+            onSamplesChanged={() => setRefreshSignal((n) => n + 1)}
+          />
+        )}
+        {activeTab === 'trainer' && <PersonaTrainerView />}
+        {activeTab === 'leads' && <LeadsView onOpenChat={handleOpenChat} />}
+        {activeTab === 'knowledge' && <KnowledgeView />}
+        {activeTab === 'whatsapp' && (
+          <WhatsAppConnectView
+            waStatus={waStatus}
+            onStatusChange={setWaStatus}
+            onOpenChat={handleOpenChat}
+          />
+        )}
+        {activeTab === 'settings' && (
+          <SettingsView settings={settings} onSettingsUpdated={setSettings} />
+        )}
+        {activeTab === 'guide' && (
+          <SetupGuideView
+            summary={summary}
+            waStatus={waStatus}
+            settings={settings}
+            onNavigate={setActiveTab}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
+
+export default App;
