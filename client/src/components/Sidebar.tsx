@@ -1,6 +1,7 @@
 import {
   BarChart3,
   BookOpen,
+  BookUser,
   Bot,
   HelpCircle,
   MessageSquare,
@@ -17,6 +18,7 @@ export type NavTab =
   | 'inbox'
   | 'trainer'
   | 'leads'
+  | 'contacts'
   | 'knowledge'
   | 'whatsapp'
   | 'settings'
@@ -26,6 +28,7 @@ interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   unansweredCount: number;
+  hasAppUpdate?: boolean;
   waStatus: WhatsAppStatus;
   settings: MaskedSettings | null;
   onToggleAiMaster: () => void;
@@ -35,19 +38,32 @@ export function Sidebar({
   activeTab,
   onSelectTab,
   unansweredCount,
+  hasAppUpdate,
   waStatus,
   settings,
   onToggleAiMaster,
 }: SidebarProps) {
-  const navItems: Array<{ id: NavTab; label: string; icon: typeof BarChart3; badge?: number }> = [
+  const navItems: Array<{
+    id: NavTab;
+    label: string;
+    icon: typeof BarChart3;
+    badge?: number;
+    badgeText?: string;
+  }> = [
     { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
     { id: 'inbox', label: 'Inbox Chat', icon: MessageSquare, badge: unansweredCount },
     { id: 'trainer', label: 'Latih Persona', icon: Sparkles },
     { id: 'leads', label: 'Leads CRM', icon: Users },
+    { id: 'contacts', label: 'Kontak WA', icon: BookUser },
     { id: 'knowledge', label: 'Knowledge RAG', icon: BookOpen },
     { id: 'whatsapp', label: 'Tautkan WhatsApp', icon: QrCode },
     { id: 'settings', label: 'Pengaturan AI', icon: Settings },
-    { id: 'guide', label: 'Panduan Setup', icon: HelpCircle },
+    {
+      id: 'guide',
+      label: 'Setup & Update',
+      icon: HelpCircle,
+      badgeText: hasAppUpdate ? 'Update' : undefined,
+    },
   ];
 
   const aiEnabled = settings?.ai_enabled === 'true';
@@ -103,6 +119,11 @@ export function Sidebar({
               {typeof item.badge === 'number' && item.badge > 0 && (
                 <span className="rounded-full bg-rose-600 px-2 py-0.5 text-xs font-semibold text-white">
                   {item.badge}
+                </span>
+              )}
+              {item.badgeText && (
+                <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                  {item.badgeText}
                 </span>
               )}
             </button>
@@ -175,6 +196,26 @@ export function Sidebar({
               </span>
             </div>
             <p className="mt-0.5 truncate font-medium text-slate-700">{providerLabel}</p>
+          </div>
+          <div className="mt-2 border-t border-slate-200 pt-2">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Google Drive</span>
+              <span
+                className={
+                  (settings?.gdrive_auth_mode === 'oauth'
+                    ? settings.gdrive_oauth_connected
+                    : settings?.gdrive_service_account_set) && settings?.gdrive_root_folder_id
+                    ? 'font-semibold text-emerald-600'
+                    : 'font-semibold text-slate-400'
+                }
+              >
+                {(settings?.gdrive_auth_mode === 'oauth'
+                  ? settings.gdrive_oauth_connected
+                  : settings?.gdrive_service_account_set) && settings?.gdrive_root_folder_id
+                  ? 'Terhubung'
+                  : 'Belum Setup'}
+              </span>
+            </div>
           </div>
         </div>
       </div>

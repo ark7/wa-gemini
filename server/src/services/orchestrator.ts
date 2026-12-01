@@ -1,12 +1,22 @@
 import type { Server as SocketServer } from 'socket.io';
 import { AppRepository } from '../db/repositories.js';
-import type { AiMode, ChatMessage, Conversation, DraftMessage, RagSourceRef } from '../types.js';
+import type { AiMode, ChatMessage, Conversation, DraftMessage, MediaType, RagSourceRef } from '../types.js';
+import { classifyMediaType, type GoogleDriveService } from './gdrive.js';
 import type { LlmServiceInterface } from './llm.js';
 import type { RagService } from './rag.js';
 import type { TrainerService } from './trainer.js';
 
 export interface WhatsAppGatewayInterface {
   sendMessage(jid: string, text: string, options?: { simulateTyping?: boolean }): Promise<string | null>;
+  sendMediaMessage?(
+    jid: string,
+    input: {
+      buffer: Buffer;
+      fileName: string;
+      mimeType: string;
+      caption?: string;
+    },
+  ): Promise<string | null>;
 }
 
 export class OrchestratorService {
@@ -19,6 +29,7 @@ export class OrchestratorService {
     private readonly rag: RagService,
     private readonly trainer: TrainerService,
     private readonly wa: WhatsAppGatewayInterface,
+    private readonly gdrive?: GoogleDriveService,
   ) {}
 
   attachSocketServer(io: SocketServer) {
@@ -268,6 +279,73 @@ export class OrchestratorService {
       senderType === 'supervisor' &&
       conv.ai_mode === 'auto'
     ) {
+      this.repo.updateConversationMode(jid, { ai_mode: 'hybrid' });
+    }
+
+    const updatedConv = this.repo.getConversation(jid)!;
+    this.emit('message:new', { jid, message });
+    this.emit('chat:updated', { conversation: updatedConv });
+
+    return { message, conversation: updatedConv };
+  }
+
+  async sendDriveMediaMessage(
+    jid: string,
+    input: { fileId: string; caption?: string },
+  ): Promise<{ message: ChatMessage; conversation: Conversation }> {
+    const conv = this.repo.getConversation(jid);
+    if (!conv) throw new Error('Percakapan tidak ditemukan.');
+    if (!this.gdrive) throw new Error('Layanan Google Drive belum tersedia.');
+    if (!this.wa.sendMediaMessage) {
+      throw new Error('Gateway WhatsApp tidak mendukung pengiriman media.');
+    }
+
+    const meta = await this.gdrive.getFileMetadata(input.fileId);
+    if (meta.mimeType === 'application/vnd.google-apps.folder') {
+      throw new Error('Tidak dapat mengirim folder. Silakan pilih file media.');
+    }
+
+    const maxBytes = 50 * 1024 * 1024;
+    if (meta.size && Number(meta.size) > maxBytes) {
+      throw new Error('Ukuran file melebihi batas 50 MB untuk dikirim via WhatsApp.');
+    }
+
+    const buffer = await this.gdrive.downloadFile(meta.id);
+    if (buffer.byteLength > maxBytes) {
+      throw new Error('Ukuran file melebihi batas 50 MB untuk dikirim via WhatsApp.');
+    }
+
+    const mediaType: MediaType = classifyMediaType(meta.mimeType, meta.name);
+    const trimmedCaption = input.caption?.trim() || '';
+
+    const waMsgId = await this.wa.sendMediaMessage(jid, {
+      buffer,
+      fileName: meta.name,
+      mimeType: meta.mimeType,
+      caption: trimmedCaption || undefined,
+    });
+
+    const labelMap: Record<MediaType, string> = {
+      image: 'Gambar',
+      video: 'Video',
+      pdf: 'PDF',
+      document: 'Dokumen',
+    };
+    const displayContent = trimmedCaption || `[${labelMap[mediaType]}] ${meta.name}`;
+
+    const message = this.repo.insertMessage({
+      wa_message_id: waMsgId,
+      conversation_jid: jid,
+      sender: 'supervisor',
+      content: displayContent,
+      media_type: mediaType,
+      media_name: meta.name,
+      media_mime: meta.mimeType,
+      media_drive_id: meta.id,
+    });
+
+    const settings = this.repo.getSettings();
+    if (settings.auto_pause_on_human_reply === 'true' && conv.ai_mode === 'auto') {
       this.repo.updateConversationMode(jid, { ai_mode: 'hybrid' });
     }
 

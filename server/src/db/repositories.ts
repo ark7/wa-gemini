@@ -16,11 +16,36 @@ import type {
   MessageSender,
   Persona,
   RagSourceRef,
+  SavedContact,
   ScenarioTag,
   StyleProfile,
   Tag,
   TrainingSample,
 } from '../types.js';
+
+export function normalizeWhatsAppPhone(raw: string): string {
+  let digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('0')) {
+    digits = `62${digits.slice(1)}`;
+  }
+  if (digits.length < 8 || digits.length > 16) {
+    throw new Error(
+      'Nomor WhatsApp harus 8-16 digit angka (contoh: 081234567890 atau 6281234567890).',
+    );
+  }
+  return digits;
+}
+
+export function phoneToWaJid(phoneOrJid: string): string {
+  const trimmed = phoneOrJid.trim();
+  if (trimmed.includes('@')) {
+    return trimmed;
+  }
+  return `${normalizeWhatsAppPhone(trimmed)}@s.whatsapp.net`;
+}
 
 export function maskSecret(value: string): string {
   const trimmed = value?.trim() || '';
@@ -45,7 +70,18 @@ export class AppRepository {
 
   getMaskedSettings(): MaskedSettings {
     const s = this.getSettings();
-    const { ninerouter_api_key, gemini_api_key, openai_api_key, claude_api_key, ...rest } = s;
+    const {
+      ninerouter_api_key,
+      gemini_api_key,
+      openai_api_key,
+      claude_api_key,
+      gdrive_service_account_json,
+      gdrive_oauth_client_secret,
+      gdrive_oauth_refresh_token,
+      repo_token,
+      ...rest
+    } = s;
+    const saParsed = safeJsonParse<{ client_email?: string }>(gdrive_service_account_json, {});
     return {
       ...rest,
       ninerouter_api_key_masked: maskSecret(ninerouter_api_key),
@@ -56,6 +92,19 @@ export class AppRepository {
       openai_api_key_set: Boolean(openai_api_key && openai_api_key.trim().length > 0),
       claude_api_key_masked: maskSecret(claude_api_key),
       claude_api_key_set: Boolean(claude_api_key && claude_api_key.trim().length > 0),
+      gdrive_service_account_set: Boolean(
+        gdrive_service_account_json && gdrive_service_account_json.trim().length > 0,
+      ),
+      gdrive_service_account_email: saParsed.client_email || '',
+      gdrive_oauth_client_secret_masked: maskSecret(gdrive_oauth_client_secret),
+      gdrive_oauth_client_secret_set: Boolean(
+        gdrive_oauth_client_secret && gdrive_oauth_client_secret.trim().length > 0,
+      ),
+      gdrive_oauth_connected: Boolean(
+        gdrive_oauth_refresh_token && gdrive_oauth_refresh_token.trim().length > 0,
+      ),
+      repo_token_masked: maskSecret(repo_token),
+      repo_token_set: Boolean(repo_token && repo_token.trim().length > 0),
     };
   }
 
@@ -388,6 +437,10 @@ export class AppRepository {
     directive_used?: string;
     rag_sources?: RagSourceRef[];
     persona_name?: string;
+    media_type?: ChatMessage['media_type'];
+    media_name?: string | null;
+    media_mime?: string | null;
+    media_drive_id?: string | null;
     created_at?: number;
   }): ChatMessage {
     const id = input.id || randomUUID();
@@ -396,8 +449,9 @@ export class AppRepository {
     this.db
       .prepare(
         `INSERT INTO messages (
-          id, wa_message_id, conversation_jid, sender, content, directive_used, rag_sources_json, persona_name, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, wa_message_id, conversation_jid, sender, content, directive_used, rag_sources_json, persona_name,
+          media_type, media_name, media_mime, media_drive_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -408,6 +462,10 @@ export class AppRepository {
         input.directive_used || '',
         ragJson,
         input.persona_name || '',
+        input.media_type ?? null,
+        input.media_name ?? null,
+        input.media_mime ?? null,
+        input.media_drive_id ?? null,
         created_at,
       );
 
@@ -438,7 +496,31 @@ export class AppRepository {
       directive_used: input.directive_used || '',
       rag_sources: input.rag_sources || [],
       persona_name: input.persona_name || '',
+      media_type: input.media_type ?? null,
+      media_name: input.media_name ?? null,
+      media_mime: input.media_mime ?? null,
+      media_drive_id: input.media_drive_id ?? null,
       created_at,
+    };
+  }
+
+  private mapMessageRow(
+    r: Omit<ChatMessage, 'rag_sources'> & { rag_sources_json: string },
+  ): ChatMessage {
+    return {
+      id: r.id,
+      wa_message_id: r.wa_message_id,
+      conversation_jid: r.conversation_jid,
+      sender: r.sender,
+      content: r.content,
+      directive_used: r.directive_used,
+      rag_sources: safeJsonParse<RagSourceRef[]>(r.rag_sources_json, []),
+      persona_name: r.persona_name,
+      media_type: r.media_type ?? null,
+      media_name: r.media_name ?? null,
+      media_mime: r.media_mime ?? null,
+      media_drive_id: r.media_drive_id ?? null,
+      created_at: r.created_at,
     };
   }
 
@@ -453,17 +535,7 @@ export class AppRepository {
       Omit<ChatMessage, 'rag_sources'> & { rag_sources_json: string }
     >;
 
-    return rows.map((r) => ({
-      id: r.id,
-      wa_message_id: r.wa_message_id,
-      conversation_jid: r.conversation_jid,
-      sender: r.sender,
-      content: r.content,
-      directive_used: r.directive_used,
-      rag_sources: safeJsonParse<RagSourceRef[]>(r.rag_sources_json, []),
-      persona_name: r.persona_name,
-      created_at: r.created_at,
-    }));
+    return rows.map((r) => this.mapMessageRow(r));
   }
 
   getMessagesByIds(jid: string, messageIds: string[]): ChatMessage[] {
@@ -476,17 +548,7 @@ export class AppRepository {
       .all(jid, ...(messageIds as SQLInputValue[])) as unknown as Array<
       Omit<ChatMessage, 'rag_sources'> & { rag_sources_json: string }
     >;
-    return rows.map((r) => ({
-      id: r.id,
-      wa_message_id: r.wa_message_id,
-      conversation_jid: r.conversation_jid,
-      sender: r.sender,
-      content: r.content,
-      directive_used: r.directive_used,
-      rag_sources: safeJsonParse<RagSourceRef[]>(r.rag_sources_json, []),
-      persona_name: r.persona_name,
-      created_at: r.created_at,
-    }));
+    return rows.map((r) => this.mapMessageRow(r));
   }
 
   // ==================== DRAFTS ====================
@@ -1169,6 +1231,431 @@ export class AppRepository {
       );
     }
     return lines.join('\n');
+  }
+
+  exportPersonasAndSamplesBundle() {
+    const samples = this.listTrainingSamples().map(({ embedding: _emb, ...rest }) => rest);
+    const personas = this.listPersonas();
+    return {
+      exportedAt: new Date().toISOString(),
+      version: 1,
+      samples,
+      personas,
+    };
+  }
+
+  importPersonasAndSamplesBundle(bundle: {
+    samples?: Array<Omit<TrainingSample, 'embedding'>>;
+    personas?: Persona[];
+  }): { samplesImported: number; personasImported: number } {
+    let samplesImported = 0;
+    let personasImported = 0;
+
+    const existingSamples = this.listTrainingSamples();
+    const sampleIdMap = new Map<string, string>();
+    for (const s of existingSamples) sampleIdMap.set(s.id, s.id);
+
+    const existingPersonas = this.listPersonas();
+
+    runInTransaction(this.db, () => {
+      for (const s of bundle.samples || []) {
+        if (!s.title || !Array.isArray(s.anonymized_turns) || s.anonymized_turns.length === 0) {
+          continue;
+        }
+        const match = existingSamples.find(
+          (ex) => ex.id === s.id || ex.title.toLowerCase() === s.title.toLowerCase(),
+        );
+        if (match) {
+          sampleIdMap.set(s.id, match.id);
+          continue;
+        }
+        const newId = s.id || randomUUID();
+        this.db
+          .prepare(
+            `INSERT INTO training_samples (id, title, scenario_tag, anonymized_turns_json, supervisor_note, embedding_json, created_at)
+             VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+          )
+          .run(
+            newId,
+            s.title,
+            s.scenario_tag || 'general',
+            JSON.stringify(s.anonymized_turns),
+            s.supervisor_note || '',
+            s.created_at || Date.now(),
+          );
+        sampleIdMap.set(s.id, newId);
+        samplesImported += 1;
+      }
+
+      for (const p of bundle.personas || []) {
+        if (!p.name) continue;
+        const mappedSampleIds = (p.sample_ids || [])
+          .map((sid) => sampleIdMap.get(sid))
+          .filter((sid): sid is string => Boolean(sid));
+
+        const match = existingPersonas.find(
+          (ex) => ex.id === p.id || ex.name.toLowerCase() === p.name.toLowerCase(),
+        );
+        if (match) {
+          // Update if incoming version is newer
+          if ((p.version || 0) > (match.version || 0) && p.compiled_system_prompt) {
+            this.db
+              .prepare(
+                `UPDATE personas SET
+                  description = ?, avatar_emoji = ?, status = ?, version = ?,
+                  sample_count = ?, style_profile_json = ?, compiled_system_prompt = ?,
+                  last_trained_at = ?, updated_at = ?
+                 WHERE id = ?`,
+              )
+              .run(
+                p.description || '',
+                p.avatar_emoji || '🤖',
+                p.status || 'trained',
+                p.version,
+                mappedSampleIds.length,
+                JSON.stringify(p.style_profile || {}),
+                p.compiled_system_prompt,
+                p.last_trained_at || Date.now(),
+                Date.now(),
+                match.id,
+              );
+            const ins = this.db.prepare(
+              'INSERT OR IGNORE INTO persona_samples (persona_id, sample_id) VALUES (?, ?)',
+            );
+            for (const sid of mappedSampleIds) ins.run(match.id, sid);
+            personasImported += 1;
+          }
+          continue;
+        }
+
+        const newId = p.id || randomUUID();
+        const now = Date.now();
+        this.db
+          .prepare(
+            `INSERT INTO personas (
+              id, name, description, avatar_emoji, is_default, status, version, sample_count,
+              style_profile_json, compiled_system_prompt, last_trained_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            newId,
+            p.name,
+            p.description || '',
+            p.avatar_emoji || '🤖',
+            p.status || 'trained',
+            p.version || 1,
+            mappedSampleIds.length,
+            JSON.stringify(p.style_profile || {}),
+            p.compiled_system_prompt || '',
+            p.last_trained_at || now,
+            p.created_at || now,
+            now,
+          );
+        const ins = this.db.prepare(
+          'INSERT OR IGNORE INTO persona_samples (persona_id, sample_id) VALUES (?, ?)',
+        );
+        for (const sid of mappedSampleIds) ins.run(newId, sid);
+        personasImported += 1;
+      }
+    });
+
+    return { samplesImported, personasImported };
+  }
+
+  exportChatArchiveData() {
+    const settings = this.getSettings();
+    const summary = this.getDashboardSummary();
+    const convs = this.listConversations({ tab: 'all' });
+
+    const escapeCsv = (val: string | number | null | undefined) => {
+      const s = String(val ?? '').replace(/"/g, '""');
+      return `"${s}"`;
+    };
+
+    const conversationsWithMessages = convs.map((c) => ({
+      ...c,
+      messages: this.listMessages(c.jid, 500),
+    }));
+
+    const csvLines = [
+      ['Waktu', 'NomorHP', 'NamaCustomer', 'Stage', 'Pengirim', 'Pesan', 'ArahanSupervisor']
+        .map(escapeCsv)
+        .join(','),
+    ];
+
+    for (const c of conversationsWithMessages) {
+      for (const m of c.messages) {
+        csvLines.push(
+          [
+            new Date(m.created_at).toISOString(),
+            c.phone,
+            c.name,
+            c.lead_stage,
+            m.sender,
+            m.content,
+            m.directive_used,
+          ]
+            .map(escapeCsv)
+            .join(','),
+        );
+      }
+    }
+
+    return {
+      json: {
+        generatedAt: new Date().toISOString(),
+        deviceName: settings.device_name || 'CS-PC',
+        businessName: settings.business_name,
+        summary,
+        conversations: conversationsWithMessages,
+      },
+      csv: '\uFEFF' + csvLines.join('\n'),
+    };
+  }
+
+  // ==================== WHATSAPP CONTACTS (ISOLATED FROM LLM AI LEARNING) ====================
+  listContacts(opts?: { q?: string; sync?: 'all' | 'synced' | 'pending' }): SavedContact[] {
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+
+    if (opts?.sync === 'synced') {
+      clauses.push('wa_synced = 1');
+    } else if (opts?.sync === 'pending') {
+      clauses.push('wa_synced = 0');
+    }
+
+    if (opts?.q && opts.q.trim()) {
+      const term = `%${opts.q.trim().toLowerCase()}%`;
+      clauses.push(
+        '(LOWER(full_name) LIKE ? OR LOWER(phone) LIKE ? OR LOWER(company) LIKE ? OR LOWER(email) LIKE ?)',
+      );
+      params.push(term, term, term, term);
+    }
+
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    return this.db
+      .prepare(`SELECT * FROM contacts ${where} ORDER BY updated_at DESC, full_name ASC`)
+      .all(...params) as unknown as SavedContact[];
+  }
+
+  getContact(jid: string): SavedContact | null {
+    const row = this.db
+      .prepare('SELECT * FROM contacts WHERE jid = ?')
+      .get(jid) as unknown as SavedContact | undefined;
+    return row || null;
+  }
+
+  getContactStats(): { total: number; synced: number; pending: number } {
+    const row = this.db
+      .prepare(
+        `SELECT
+          COUNT(*) as total,
+          COALESCE(SUM(CASE WHEN wa_synced = 1 THEN 1 ELSE 0 END), 0) as synced,
+          COALESCE(SUM(CASE WHEN wa_synced = 0 THEN 1 ELSE 0 END), 0) as pending
+         FROM contacts`,
+      )
+      .get() as { total: number; synced: number; pending: number };
+    return {
+      total: Number(row.total || 0),
+      synced: Number(row.synced || 0),
+      pending: Number(row.pending || 0),
+    };
+  }
+
+  upsertContact(input: {
+    jid?: string;
+    phone: string;
+    full_name: string;
+    first_name?: string;
+    company?: string;
+    email?: string;
+    notes?: string;
+    source?: 'manual' | 'wa_sync';
+    wa_synced?: boolean;
+    wa_synced_at?: number | null;
+    wa_sync_error?: string;
+    save_on_phone?: boolean;
+  }): SavedContact {
+    const now = Date.now();
+    const rawJid = input.jid?.trim();
+    const phone =
+      rawJid && rawJid.endsWith('@sim.local')
+        ? (input.phone || rawJid.split('@')[0]).replace(/\D/g, '') || rawJid.split('@')[0]
+        : normalizeWhatsAppPhone(input.phone || (rawJid ? rawJid.split('@')[0] : ''));
+    const jid = rawJid || `${phone}@s.whatsapp.net`;
+
+    const existing = this.getContact(jid);
+    const fullName = input.full_name.trim() || existing?.full_name || phone;
+    const derivedFirst = fullName.split(/\s+/)[0] || fullName;
+    const isWaSync = input.source === 'wa_sync';
+
+    const firstName =
+      input.first_name !== undefined
+        ? input.first_name.trim()
+        : existing?.first_name || derivedFirst;
+    const company =
+      input.company !== undefined ? input.company.trim() : existing?.company || '';
+    const email = input.email !== undefined ? input.email.trim() : existing?.email || '';
+    const notes = input.notes !== undefined ? input.notes.trim() : existing?.notes || '';
+    const source: 'manual' | 'wa_sync' = isWaSync
+      ? existing?.source === 'manual'
+        ? 'manual'
+        : 'wa_sync'
+      : 'manual';
+    const saveOnPhone =
+      input.save_on_phone !== undefined
+        ? input.save_on_phone
+          ? 1
+          : 0
+        : existing?.save_on_phone ?? 1;
+    const waSynced =
+      input.wa_synced !== undefined ? (input.wa_synced ? 1 : 0) : existing?.wa_synced ?? 0;
+    const waSyncedAt =
+      input.wa_synced === true
+        ? input.wa_synced_at ?? now
+        : input.wa_synced === false
+          ? existing?.wa_synced_at ?? null
+          : existing?.wa_synced_at ?? null;
+    const waSyncError =
+      input.wa_sync_error !== undefined
+        ? input.wa_sync_error
+        : input.wa_synced === true
+          ? ''
+          : existing?.wa_sync_error || '';
+
+    this.db
+      .prepare(
+        `INSERT INTO contacts (
+          jid, phone, full_name, first_name, company, email, notes, source,
+          wa_synced, wa_synced_at, wa_sync_error, save_on_phone, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(jid) DO UPDATE SET
+          phone = excluded.phone,
+          full_name = excluded.full_name,
+          first_name = excluded.first_name,
+          company = excluded.company,
+          email = excluded.email,
+          notes = excluded.notes,
+          source = excluded.source,
+          wa_synced = excluded.wa_synced,
+          wa_synced_at = excluded.wa_synced_at,
+          wa_sync_error = excluded.wa_sync_error,
+          save_on_phone = excluded.save_on_phone,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        jid,
+        phone,
+        fullName,
+        firstName,
+        company,
+        email,
+        notes,
+        source,
+        waSynced,
+        waSyncedAt,
+        waSyncError,
+        saveOnPhone,
+        existing?.created_at ?? now,
+        now,
+      );
+
+    // Keep UI conversation label synchronized when conversation exists
+    this.db
+      .prepare('UPDATE conversations SET name = ?, updated_at = ? WHERE jid = ?')
+      .run(fullName, now, jid);
+
+    return this.getContact(jid)!;
+  }
+
+  markContactSyncState(jid: string, synced: boolean, error = ''): SavedContact | null {
+    const existing = this.getContact(jid);
+    if (!existing) return null;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE contacts SET
+          wa_synced = ?,
+          wa_synced_at = COALESCE(?, wa_synced_at),
+          wa_sync_error = ?,
+          updated_at = ?
+         WHERE jid = ?`,
+      )
+      .run(synced ? 1 : 0, synced ? now : null, error, now, jid);
+    return this.getContact(jid);
+  }
+
+  listPendingSyncContacts(): SavedContact[] {
+    return this.db
+      .prepare("SELECT * FROM contacts WHERE wa_synced = 0 AND jid NOT LIKE '%@sim.local' ORDER BY updated_at ASC")
+      .all() as unknown as SavedContact[];
+  }
+
+  deleteContact(jid: string): void {
+    this.db.prepare('DELETE FROM contacts WHERE jid = ?').run(jid);
+  }
+
+  ensureConversationForContact(jid: string): Conversation | null {
+    const contact = this.getContact(jid);
+    if (!contact) return null;
+    const existing = this.getConversation(jid);
+    if (existing) return existing;
+
+    const settings = this.getSettings();
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO conversations (
+          jid, phone, name, is_simulated, ai_mode, is_unanswered, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      )
+      .run(
+        contact.jid,
+        contact.phone,
+        contact.full_name,
+        contact.jid.endsWith('@sim.local') ? 1 : 0,
+        settings.default_ai_mode || 'hybrid',
+        now,
+        now,
+      );
+    return this.getConversation(jid);
+  }
+
+  listContactPiiTerms(jid?: string): {
+    names: string[];
+    phones: string[];
+    extraTerms: string[];
+  } {
+    const rows = this.db
+      .prepare('SELECT jid, phone, full_name, first_name, company, email FROM contacts')
+      .all() as Array<{
+      jid: string;
+      phone: string;
+      full_name: string;
+      first_name: string;
+      company: string;
+      email: string;
+    }>;
+
+    const names: string[] = [];
+    const phones: string[] = [];
+    const extraTerms: string[] = [];
+
+    for (const r of rows) {
+      if (r.full_name?.trim()) names.push(r.full_name.trim());
+      if (r.first_name?.trim()) names.push(r.first_name.trim());
+      if (r.phone?.trim()) phones.push(r.phone.trim());
+      if (r.company?.trim() && r.company.trim().length >= 2) extraTerms.push(r.company.trim());
+      if (r.email?.trim()) extraTerms.push(r.email.trim());
+    }
+
+    if (jid) {
+      const conv = this.getConversation(jid);
+      if (conv?.name?.trim()) names.push(conv.name.trim());
+      if (conv?.phone?.trim()) phones.push(conv.phone.trim());
+    }
+
+    return { names, phones, extraTerms };
   }
 }
 

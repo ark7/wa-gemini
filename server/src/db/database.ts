@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -77,6 +78,10 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       directive_used TEXT NOT NULL DEFAULT '',
       rag_sources_json TEXT NOT NULL DEFAULT '[]',
       persona_name TEXT NOT NULL DEFAULT '',
+      media_type TEXT,
+      media_name TEXT,
+      media_mime TEXT,
+      media_drive_id TEXT,
       created_at INTEGER NOT NULL,
       FOREIGN KEY (conversation_jid) REFERENCES conversations(jid) ON DELETE CASCADE
     );
@@ -172,7 +177,35 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE,
       FOREIGN KEY (sample_id) REFERENCES training_samples(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS contacts (
+      jid TEXT PRIMARY KEY,
+      phone TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      first_name TEXT NOT NULL DEFAULT '',
+      company TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'manual',
+      wa_synced INTEGER NOT NULL DEFAULT 0,
+      wa_synced_at INTEGER,
+      wa_sync_error TEXT NOT NULL DEFAULT '',
+      save_on_phone INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_contacts_phone ON contacts(phone);
+    CREATE INDEX IF NOT EXISTS idx_contacts_synced ON contacts(wa_synced, updated_at DESC);
   `);
+
+  const msgCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
+  const existingMsgCols = new Set(msgCols.map((c) => c.name));
+  for (const col of ['media_type', 'media_name', 'media_mime', 'media_drive_id']) {
+    if (!existingMsgCols.has(col)) {
+      db.exec(`ALTER TABLE messages ADD COLUMN ${col} TEXT`);
+    }
+  }
 
   seedDefaults(db);
   return db;
@@ -202,6 +235,21 @@ function seedDefaults(db: DatabaseSync) {
       'Ramah, solutif, jujur terhadap data produk, menjawab singkat & jelas khas chat WhatsApp, dan proaktif mengarahkan closing.',
     closing_cta:
       'Tanyakan kebutuhan atau paket yang diinginkan lalu arahkan konfirmasi pesanan & metode pembayaran.',
+    device_name: os.hostname() || 'CS-PC',
+    gdrive_auth_mode: 'service_account',
+    gdrive_service_account_json: '',
+    gdrive_oauth_client_id: '',
+    gdrive_oauth_client_secret: '',
+    gdrive_oauth_refresh_token: '',
+    gdrive_root_folder_id: '',
+    gdrive_media_folder_id: '',
+    gdrive_media_folder_name: '',
+    gdrive_auto_sync_hours: '0',
+    gdrive_last_sync_at: '',
+    gdrive_last_sync_summary: '',
+    repo_url: 'https://github.com/ark7/wa-gemini',
+    repo_branch: 'main',
+    repo_token: process.env.GITHUB_TOKEN || '',
   };
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');

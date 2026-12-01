@@ -1,7 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { AppRepository } from '../db/repositories.js';
-import { anonymizeMessages, parseRawChatText } from '../services/anonymizer.js';
+import {
+  anonymizeMessages,
+  parseRawChatText,
+  scrubContactPiiFromTurns,
+} from '../services/anonymizer.js';
 import type { TrainerService } from '../services/trainer.js';
 
 export function createTrainingRouter(repo: AppRepository, trainer: TrainerService) {
@@ -21,12 +25,12 @@ export function createTrainingRouter(repo: AppRepository, trainer: TrainerServic
       return;
     }
 
+    const pii = repo.listContactPiiTerms(parsed.data.conversationJid);
+    const mergedExtraTerms = [...(parsed.data.extraRedactTerms || []), ...pii.extraTerms];
+
     if (parsed.data.rawText && parsed.data.rawText.trim()) {
-      const result = parseRawChatText(
-        parsed.data.rawText,
-        'admin',
-        parsed.data.extraRedactTerms || [],
-      );
+      const result = parseRawChatText(parsed.data.rawText, 'admin', mergedExtraTerms);
+      result.turns = scrubContactPiiFromTurns(result.turns, pii);
       res.json(result);
       return;
     }
@@ -49,7 +53,9 @@ export function createTrainingRouter(repo: AppRepository, trainer: TrainerServic
       messages: msgs,
       customerName: conv.name,
       customerPhone: conv.phone,
-      extraRedactTerms: parsed.data.extraRedactTerms || [],
+      extraNames: pii.names,
+      extraPhones: pii.phones,
+      extraRedactTerms: mergedExtraTerms,
     });
 
     res.json(result);

@@ -7,6 +7,7 @@ import { DashboardView } from './components/DashboardView';
 import { InboxView } from './components/InboxView';
 import { PersonaTrainerView } from './components/PersonaTrainerView';
 import { LeadsView } from './components/LeadsView';
+import { ContactsView } from './components/ContactsView';
 import { KnowledgeView } from './components/KnowledgeView';
 import { WhatsAppConnectView } from './components/WhatsAppConnectView';
 import { SettingsView } from './components/SettingsView';
@@ -23,18 +24,21 @@ export function App() {
     lastError: null,
   });
   const [settings, setSettings] = useState<MaskedSettings | null>(null);
+  const [hasAppUpdate, setHasAppUpdate] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   const refreshGlobal = useCallback(async () => {
     try {
-      const [sum, wa, set] = await Promise.all([
+      const [sum, wa, set, upd] = await Promise.all([
         api.getDashboardSummary(),
         api.getWhatsappStatus(),
         api.getSettings(),
+        api.getUpdaterStatus().catch(() => null),
       ]);
       setSummary(sum);
       setWaStatus(wa);
       setSettings(set.settings);
+      setHasAppUpdate(Boolean(upd?.lastCheck?.hasUpdate));
     } catch {
       // ignore transient startup poll errors
     }
@@ -59,6 +63,7 @@ export function App() {
     socket.on('message:new', bump);
     socket.on('chat:updated', bump);
     socket.on('draft:new', bump);
+    socket.on('contacts:updated', bump);
 
     return () => {
       socket.off('wa:status');
@@ -67,6 +72,7 @@ export function App() {
       socket.off('message:new', bump);
       socket.off('chat:updated', bump);
       socket.off('draft:new', bump);
+      socket.off('contacts:updated', bump);
     };
   }, [refreshGlobal]);
 
@@ -88,6 +94,7 @@ export function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         unansweredCount={summary?.kpis.unansweredCount || 0}
+        hasAppUpdate={hasAppUpdate}
         waStatus={waStatus}
         settings={settings}
         onToggleAiMaster={handleToggleAiMaster}
@@ -108,10 +115,18 @@ export function App() {
             onSelectJid={setSelectedJid}
             refreshSignal={refreshSignal}
             onSamplesChanged={() => setRefreshSignal((n) => n + 1)}
+            onOpenSetup={() => setActiveTab('guide')}
           />
         )}
         {activeTab === 'trainer' && <PersonaTrainerView />}
         {activeTab === 'leads' && <LeadsView onOpenChat={handleOpenChat} />}
+        {activeTab === 'contacts' && (
+          <ContactsView
+            onOpenChat={handleOpenChat}
+            refreshSignal={refreshSignal}
+            waStatus={waStatus}
+          />
+        )}
         {activeTab === 'knowledge' && <KnowledgeView />}
         {activeTab === 'whatsapp' && (
           <WhatsAppConnectView
@@ -129,6 +144,8 @@ export function App() {
             waStatus={waStatus}
             settings={settings}
             onNavigate={setActiveTab}
+            onSettingsChanged={refreshGlobal}
+            onUpdateStatusChanged={(hasUpd) => setHasAppUpdate(hasUpd)}
           />
         )}
       </main>

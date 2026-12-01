@@ -11,18 +11,25 @@ import { RagService } from './services/rag.js';
 import { TrainerService } from './services/trainer.js';
 import { WhatsAppService } from './services/whatsapp.js';
 import { OrchestratorService } from './services/orchestrator.js';
+import { GoogleDriveService } from './services/gdrive.js';
+import { WorkspaceSyncService } from './services/workspaceSync.js';
+import { UpdaterService } from './services/updater.js';
 import { createWhatsappRouter } from './routes/whatsapp.js';
 import { createConversationsRouter } from './routes/conversations.js';
+import { createContactsRouter } from './routes/contacts.js';
 import { createLeadsRouter } from './routes/leads.js';
 import { createKnowledgeRouter } from './routes/knowledge.js';
 import { createTrainingRouter } from './routes/training.js';
 import { createDashboardRouter } from './routes/dashboard.js';
 import { createSettingsRouter } from './routes/settings.js';
+import { createGDriveRouter } from './routes/gdrive.js';
+import { createUpdaterRouter } from './routes/updater.js';
 
 export interface CreateAppOptions {
   dbPath?: string;
   authDir?: string;
   llmService?: LlmServiceInterface;
+  projectRoot?: string;
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -32,7 +39,10 @@ export function createApp(options: CreateAppOptions = {}) {
   const rag = new RagService(repo, llm);
   const trainer = new TrainerService(repo, llm, rag);
   const whatsapp = new WhatsAppService(repo, options.authDir);
-  const orchestrator = new OrchestratorService(repo, llm, rag, trainer, whatsapp);
+  const gdrive = new GoogleDriveService(repo);
+  const orchestrator = new OrchestratorService(repo, llm, rag, trainer, whatsapp, gdrive);
+  const workspaceSync = new WorkspaceSyncService(repo, gdrive, rag);
+  const updater = new UpdaterService(repo, options.projectRoot);
 
   whatsapp.setMessageHandlers({
     onIncomingCustomerMessage: async (msg) => {
@@ -65,11 +75,14 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.use('/api/whatsapp', createWhatsappRouter(whatsapp, orchestrator));
   app.use('/api/conversations', createConversationsRouter(repo, orchestrator));
+  app.use('/api/contacts', createContactsRouter(repo, whatsapp, io));
   app.use('/api', createLeadsRouter(repo));
   app.use('/api/knowledge', createKnowledgeRouter(repo, rag));
   app.use('/api', createTrainingRouter(repo, trainer));
   app.use('/api/dashboard', createDashboardRouter(repo));
   app.use('/api/settings', createSettingsRouter(repo, llm));
+  app.use('/api/gdrive', createGDriveRouter(repo, gdrive, workspaceSync));
+  app.use('/api/updater', createUpdaterRouter(repo, updater));
 
   // Serve client production build if available
   const clientDist = path.resolve(process.cwd(), '..', 'client', 'dist');
@@ -87,5 +100,19 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   }
 
-  return { app, server, io, db, repo, llm, rag, trainer, whatsapp, orchestrator };
+  return {
+    app,
+    server,
+    io,
+    db,
+    repo,
+    llm,
+    rag,
+    trainer,
+    whatsapp,
+    orchestrator,
+    gdrive,
+    workspaceSync,
+    updater,
+  };
 }

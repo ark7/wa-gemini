@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase } from '../db/database.js';
 import { AppRepository, maskSecret } from '../db/repositories.js';
-import { extractJsonObject, LlmService } from '../services/llm.js';
+import { extractJsonObject, LlmService, parseOpenAiCompatibleContent } from '../services/llm.js';
 
 describe('BYOK Multi-Provider LLM Service', () => {
   afterEach(() => {
@@ -67,9 +67,10 @@ describe('BYOK Multi-Provider LLM Service', () => {
       .fn()
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({
-          choices: [{ message: { content: 'Koneksi API OK.' } }],
-        }),
+        text: async () =>
+          JSON.stringify({
+            choices: [{ message: { content: 'Koneksi API OK.' } }],
+          }),
       })
       .mockResolvedValueOnce({
         ok: true,
@@ -112,29 +113,31 @@ describe('BYOK Multi-Provider LLM Service', () => {
       })
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({
-          choices: [{ message: { content: 'Koneksi API OK.' } }],
-        }),
+        text: async () =>
+          JSON.stringify({
+            choices: [{ message: { content: 'Koneksi API OK.' } }],
+          }),
       })
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  reply: 'Halo Kak! Paket Pro kami Rp 599rb ya, mau dibantu proses?',
-                  confidence: 0.91,
-                  needsHumanEscalation: false,
-                  escalationReason: '',
-                  leadStage: 'hot',
-                  suggestedTags: ['Tanya Harga'],
-                  extractedInfo: { interest: 'Paket Pro', budget: '599rb', summary: 'Tanya harga Pro' },
-                }),
+        text: async () =>
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    reply: 'Halo Kak! Paket Pro kami Rp 599rb ya, mau dibantu proses?',
+                    confidence: 0.91,
+                    needsHumanEscalation: false,
+                    escalationReason: '',
+                    leadStage: 'hot',
+                    suggestedTags: ['Tanya Harga'],
+                    extractedInfo: { interest: 'Paket Pro', budget: '599rb', summary: 'Tanya harga Pro' },
+                  }),
+                },
               },
-            },
-          ],
-        }),
+            ],
+          }),
       });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -184,6 +187,23 @@ describe('BYOK Multi-Provider LLM Service', () => {
 
     // Embedding falls back cleanly to null (lexical RAG) when no Gemini/OpenAI key is set
     expect(await llm.embedText('paket pro')).toBeNull();
+
+    // Verify stream: false was passed to 9Router chat/completions
+    const chatBody = JSON.parse(String(fetchMock.mock.calls[1][1].body));
+    expect(chatBody.stream).toBe(false);
     db.close();
+  });
+
+  it('parses SSE and concatenated/trailing JSON responses from 9Router gateways cleanly', () => {
+    const sse = [
+      'data: {"choices":[{"delta":{"content":"Halo "}}]}',
+      'data: {"choices":[{"delta":{"content":"Kak!"}}]}',
+      'data: [DONE]',
+    ].join('\n');
+    expect(parseOpenAiCompatibleContent(sse)).toBe('Halo Kak!');
+
+    const concatenated =
+      '{"choices":[{"message":{"content":"Koneksi API OK."}}]}{"usage":{"total_tokens":10}}';
+    expect(parseOpenAiCompatibleContent(concatenated)).toBe('Koneksi API OK.');
   });
 });

@@ -6,15 +6,21 @@ import type {
   DashboardSummary,
   DocumentCategory,
   DraftMessage,
+  DriveBrowseResult,
+  GDriveStatus,
   KbDocument,
   LeadStage,
   LlmProvider,
   MaskedSettings,
+  MediaType,
   Persona,
   RagSourceRef,
+  SavedContact,
   ScenarioTag,
   Tag,
   TrainingSample,
+  UpdateCheckResult,
+  UpdaterStatus,
   WhatsAppStatus,
 } from '../types';
 
@@ -94,6 +100,12 @@ export const api = {
   ) =>
     request<{ message: ChatMessage; conversation: Conversation }>(
       `/api/conversations/${encodeURIComponent(jid)}/send`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  sendDriveMedia: (jid: string, body: { fileId: string; caption?: string }) =>
+    request<{ message: ChatMessage; conversation: Conversation }>(
+      `/api/conversations/${encodeURIComponent(jid)}/send-drive-media`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
 
@@ -286,4 +298,133 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body || {}),
     }),
+
+  // Google Drive Workspace
+  getGDriveStatus: () => request<GDriveStatus>('/api/gdrive/status'),
+  updateGDriveConfig: (body: {
+    device_name?: string;
+    gdrive_auth_mode?: 'service_account' | 'oauth';
+    gdrive_service_account_json?: string;
+    gdrive_oauth_client_id?: string;
+    gdrive_oauth_client_secret?: string;
+    gdrive_root_folder_id?: string;
+    gdrive_media_folder_id?: string;
+    gdrive_media_folder_name?: string;
+    gdrive_auto_sync_hours?: '0' | '6' | '24';
+  }) =>
+    request<GDriveStatus>('/api/gdrive/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  browseGDrive: (params?: { folderId?: string; q?: string; type?: 'all' | MediaType }) => {
+    const qs = new URLSearchParams();
+    if (params?.folderId) qs.set('folderId', params.folderId);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.type) qs.set('type', params.type);
+    return request<DriveBrowseResult>(`/api/gdrive/browse?${qs.toString()}`);
+  },
+  getGDriveOAuthUrl: () => request<{ url: string; redirectUri: string }>('/api/gdrive/oauth/url'),
+  disconnectGDriveOAuth: () =>
+    request<GDriveStatus>('/api/gdrive/oauth/disconnect', { method: 'POST' }),
+  initGDriveWorkspace: () =>
+    request<{ ok: boolean; folders: Record<string, { id: string; name: string }>; status: GDriveStatus }>(
+      '/api/gdrive/init',
+      { method: 'POST' },
+    ),
+  syncGDrive: (
+    target: 'all' | 'rag_pull' | 'rag_push' | 'personas_push' | 'personas_pull' | 'backup' | 'archive',
+  ) =>
+    request<{ ok: boolean; report: Record<string, unknown>; status: GDriveStatus }>(
+      '/api/gdrive/sync',
+      {
+        method: 'POST',
+        body: JSON.stringify({ target }),
+      },
+    ),
+  listGDriveBackups: () =>
+    request<{ files: Array<{ id: string; name: string; size?: string; modifiedTime?: string }> }>(
+      '/api/gdrive/backups',
+    ),
+
+  // Repository Updater
+  getUpdaterStatus: () => request<UpdaterStatus>('/api/updater/status'),
+  updateRepoConfig: (body: { repo_url?: string; repo_branch?: string; repo_token?: string }) =>
+    request<UpdaterStatus>('/api/updater/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  checkRepoUpdate: () => request<UpdateCheckResult>('/api/updater/check', { method: 'POST' }),
+  applyRepoUpdate: () =>
+    request<{
+      ok: boolean;
+      mode: 'git' | 'tarball';
+      fromCommit: string | null;
+      toCommit: string | null;
+      backupPath: string | null;
+      logs: string[];
+      needsRestart: boolean;
+    }>('/api/updater/apply', { method: 'POST' }),
+
+  // WhatsApp Contacts (isolated from LLM AI learning)
+  listContacts: (params?: { q?: string; sync?: 'all' | 'synced' | 'pending' }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.sync) qs.set('sync', params.sync);
+    return request<{
+      contacts: SavedContact[];
+      stats: { total: number; synced: number; pending: number };
+    }>(`/api/contacts?${qs.toString()}`);
+  },
+  getContactByJid: (jid: string) =>
+    request<{ contact: SavedContact | null }>(`/api/contacts/by-jid/${encodeURIComponent(jid)}`),
+  saveContact: (body: {
+    jid?: string;
+    phone: string;
+    full_name: string;
+    first_name?: string;
+    company?: string;
+    email?: string;
+    notes?: string;
+    save_on_phone?: boolean;
+  }) =>
+    request<{ contact: SavedContact; waSync: { synced: boolean; error?: string } }>('/api/contacts', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateContact: (
+    jid: string,
+    body: {
+      phone?: string;
+      full_name?: string;
+      first_name?: string;
+      company?: string;
+      email?: string;
+      notes?: string;
+      save_on_phone?: boolean;
+    },
+  ) =>
+    request<{ contact: SavedContact; waSync: { synced: boolean; error?: string } }>(
+      `/api/contacts/${encodeURIComponent(jid)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+    ),
+  deleteContact: (jid: string, removeFromWa = true) =>
+    request<{ ok: boolean }>(
+      `/api/contacts/${encodeURIComponent(jid)}?removeFromWa=${removeFromWa ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    ),
+  syncPendingContacts: () =>
+    request<{
+      attempted: number;
+      synced: number;
+      failed: number;
+      stats: { total: number; synced: number; pending: number };
+    }>('/api/contacts/sync-pending', { method: 'POST' }),
+  openContactChat: (jid: string) =>
+    request<{ conversation: Conversation }>(
+      `/api/contacts/${encodeURIComponent(jid)}/open-chat`,
+      { method: 'POST' },
+    ),
 };

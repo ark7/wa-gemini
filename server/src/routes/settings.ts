@@ -31,6 +31,10 @@ export function createSettingsRouter(repo: AppRepository, llm: LlmServiceInterfa
     business_name: z.string().optional(),
     sales_persona_notes: z.string().optional(),
     closing_cta: z.string().optional(),
+    device_name: z.string().optional(),
+    repo_url: z.string().optional(),
+    repo_branch: z.string().optional(),
+    repo_token: z.string().optional(),
   });
 
   router.put('/', (req, res) => {

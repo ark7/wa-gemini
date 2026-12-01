@@ -124,6 +124,20 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
 
     sock.ev.on('creds.update', saveCreds);
 
+    sock.ev.on('contacts.upsert', (contacts) => {
+      this.ingestWaContacts(contacts);
+    });
+
+    sock.ev.on('contacts.update', (updates) => {
+      this.ingestWaContacts(updates);
+    });
+
+    sock.ev.on('messaging-history.set', ({ contacts }) => {
+      if (contacts && contacts.length > 0) {
+        this.ingestWaContacts(contacts);
+      }
+    });
+
     sock.ev.on('connection.update', async (update) => {
       const { connection, lastDisconnect, qr } = update;
 
@@ -152,6 +166,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
           lastError: null,
         });
         this.io?.emit('wa:connected', account);
+        void this.syncPendingContacts().catch(() => {});
       }
 
       if (connection === 'close') {
@@ -232,7 +247,8 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
         }
 
         const phone = jid.split('@')[0];
-        const name = msg.pushName || phone;
+        const saved = this.repo.getContact(jid);
+        const name = saved?.full_name || msg.pushName || phone;
         await this.handlers?.onIncomingCustomerMessage({
           jid,
           phone,
@@ -295,6 +311,151 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
       this.sentBySystemIds.add(waId);
     }
     return waId;
+  }
+
+  async sendMediaMessage(
+    jid: string,
+    input: {
+      buffer: Buffer;
+      fileName: string;
+      mimeType: string;
+      caption?: string;
+    },
+  ): Promise<string | null> {
+    if (jid.endsWith('@sim.local')) {
+      return `sim-media-${Date.now()}`;
+    }
+
+    if (!this.sock || this.state.status !== 'connected') {
+      throw new Error('WhatsApp belum terhubung. Silakan scan QR di menu Tautkan WhatsApp.');
+    }
+
+    const mime = (input.mimeType || 'application/octet-stream').toLowerCase();
+    const caption = input.caption?.trim() || undefined;
+    const isImage = mime.startsWith('image/');
+    const isVideo = mime.startsWith('video/') && input.buffer.byteLength <= 16 * 1024 * 1024;
+
+    const payload = isImage
+      ? { image: input.buffer, mimetype: input.mimeType, caption }
+      : isVideo
+        ? { video: input.buffer, mimetype: input.mimeType, caption }
+        : {
+            document: input.buffer,
+            mimetype: input.mimeType || 'application/octet-stream',
+            fileName: input.fileName,
+            caption,
+          };
+
+    const sent = await this.sock.sendMessage(jid, payload);
+    const waId = sent?.key?.id || null;
+    if (waId) {
+      this.sentBySystemIds.add(waId);
+    }
+    return waId;
+  }
+
+  private ingestWaContacts(
+    contacts: Array<{ id?: string; name?: string | null; notify?: string | null }>,
+  ) {
+    let changed = 0;
+    for (const c of contacts) {
+      const jid = c.id?.trim();
+      const savedName = c.name?.trim();
+      if (!jid || !jid.endsWith('@s.whatsapp.net') || !savedName) {
+        continue;
+      }
+      const phone = jid.split('@')[0];
+      try {
+        this.repo.upsertContact({
+          jid,
+          phone,
+          full_name: savedName,
+          source: 'wa_sync',
+          wa_synced: true,
+        });
+        changed += 1;
+      } catch {
+        // skip invalid contact entries from WA history sync
+      }
+    }
+    if (changed > 0) {
+      this.io?.emit('contacts:updated', this.repo.getContactStats());
+    }
+  }
+
+  async saveWhatsAppContact(input: {
+    jid: string;
+    fullName: string;
+    firstName?: string;
+    saveOnPhone?: boolean;
+  }): Promise<{ synced: boolean; error?: string }> {
+    if (input.jid.endsWith('@sim.local')) {
+      return { synced: false, error: 'Kontak simulator hanya tersimpan lokal.' };
+    }
+    if (!this.sock || this.state.status !== 'connected') {
+      return {
+        synced: false,
+        error: 'WhatsApp belum terhubung; kontak disimpan lokal & akan sync otomatis saat WA terhubung.',
+      };
+    }
+
+    const fullName = input.fullName.trim();
+    const firstName = (input.firstName || fullName.split(/\s+/)[0] || fullName).trim();
+    try {
+      await this.sock.addOrEditContact(input.jid, {
+        fullName,
+        firstName,
+        saveOnPrimaryAddressbook: input.saveOnPhone !== false,
+      });
+      return { synced: true };
+    } catch (err) {
+      return {
+        synced: false,
+        error: err instanceof Error ? err.message : 'Gagal sinkron kontak ke WhatsApp.',
+      };
+    }
+  }
+
+  async removeWhatsAppContact(jid: string): Promise<{ synced: boolean; error?: string }> {
+    if (jid.endsWith('@sim.local') || !this.sock || this.state.status !== 'connected') {
+      return { synced: false };
+    }
+    try {
+      await this.sock.removeContact(jid);
+      return { synced: true };
+    } catch (err) {
+      return {
+        synced: false,
+        error: err instanceof Error ? err.message : 'Gagal menghapus kontak dari WhatsApp.',
+      };
+    }
+  }
+
+  async syncPendingContacts(): Promise<{ attempted: number; synced: number; failed: number }> {
+    const pending = this.repo.listPendingSyncContacts();
+    let synced = 0;
+    let failed = 0;
+
+    for (const contact of pending) {
+      const res = await this.saveWhatsAppContact({
+        jid: contact.jid,
+        fullName: contact.full_name,
+        firstName: contact.first_name || undefined,
+        saveOnPhone: contact.save_on_phone !== 0,
+      });
+      this.repo.markContactSyncState(contact.jid, res.synced, res.error || '');
+      if (res.synced) {
+        synced += 1;
+      } else {
+        failed += 1;
+      }
+    }
+
+    if (pending.length > 0) {
+      this.io?.emit('contacts:updated', this.repo.getContactStats());
+    }
+
+    return { attempted: pending.length, synced, failed };
   }
 
   async shutdown(): Promise<void> {

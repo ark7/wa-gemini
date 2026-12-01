@@ -95,6 +95,138 @@ export function extractJsonObject<T>(raw: string): T | null {
   }
 }
 
+interface OpenAiChatPayload {
+  error?: { message?: string };
+  choices?: Array<{
+    text?: string;
+    message?: { content?: string | null };
+    delta?: { content?: string | null };
+  }>;
+}
+
+function extractBalancedJsonObjects(raw: string): string[] {
+  const objects: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start !== -1) {
+          objects.push(raw.slice(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+  return objects;
+}
+
+export function parseOpenAiCompatibleContent(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return '';
+
+  // 1. Standard JSON response
+  try {
+    const data = JSON.parse(trimmed) as OpenAiChatPayload;
+    if (data.error?.message) {
+      throw new Error(data.error.message);
+    }
+    const content =
+      data.choices?.[0]?.message?.content ??
+      data.choices?.[0]?.delta?.content ??
+      data.choices?.[0]?.text ??
+      '';
+    return typeof content === 'string' ? content : '';
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('JSON')) {
+      throw err;
+    }
+  }
+
+  // 2. SSE streaming frames ("data: {...}")
+  if (trimmed.includes('data:')) {
+    const lines = trimmed.split(/\r?\n/);
+    let sseJoined = '';
+    let parsedAnySse = false;
+    for (const line of lines) {
+      const clean = line.trim();
+      if (!clean.startsWith('data:')) continue;
+      const payload = clean.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const obj = JSON.parse(payload) as OpenAiChatPayload;
+        parsedAnySse = true;
+        if (obj.error?.message) {
+          throw new Error(obj.error.message);
+        }
+        const chunk =
+          obj.choices?.[0]?.delta?.content ??
+          obj.choices?.[0]?.message?.content ??
+          obj.choices?.[0]?.text ??
+          '';
+        if (chunk) sseJoined += chunk;
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('JSON')) {
+          throw err;
+        }
+      }
+    }
+    if (parsedAnySse) return sseJoined;
+  }
+
+  // 3. Concatenated JSON objects or trailing non-whitespace bytes after valid JSON
+  const objects = extractBalancedJsonObjects(trimmed);
+  let lastMessageContent = '';
+  let deltaJoined = '';
+  let lastError = '';
+
+  for (const jsonStr of objects) {
+    try {
+      const obj = JSON.parse(jsonStr) as OpenAiChatPayload;
+      if (obj.error?.message) {
+        lastError = obj.error.message;
+      }
+      const msgContent = obj.choices?.[0]?.message?.content ?? obj.choices?.[0]?.text;
+      if (typeof msgContent === 'string' && msgContent.length > 0) {
+        lastMessageContent = msgContent;
+      }
+      const deltaContent = obj.choices?.[0]?.delta?.content;
+      if (typeof deltaContent === 'string' && deltaContent.length > 0) {
+        deltaJoined += deltaContent;
+      }
+    } catch {
+      // skip malformed fragment
+    }
+  }
+
+  if (lastMessageContent) return lastMessageContent;
+  if (deltaJoined) return deltaJoined;
+  if (lastError) throw new Error(lastError);
+  throw new Error(`Respons JSON tidak valid dari gateway: ${trimmed.slice(0, 200)}`);
+}
+
 export class LlmService implements LlmServiceInterface {
   constructor(private readonly repo: AppRepository) {}
 
@@ -207,6 +339,7 @@ export class LlmService implements LlmServiceInterface {
         headers,
         body: JSON.stringify({
           model: cfg.model,
+          stream: false,
           temperature: 0.4,
           messages: [
             { role: 'system', content: systemPrompt },
@@ -214,14 +347,11 @@ export class LlmService implements LlmServiceInterface {
           ],
         }),
       });
+      const rawText = await resp.text();
       if (!resp.ok) {
-        const errText = await resp.text();
-        throw new Error(`9Router API error (${resp.status}): ${errText.slice(0, 300)}`);
+        throw new Error(`9Router API error (${resp.status}): ${rawText.slice(0, 300)}`);
       }
-      const data = (await resp.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      return data.choices?.[0]?.message?.content || '';
+      return parseOpenAiCompatibleContent(rawText);
     }
 
     if (cfg.provider === 'gemini') {
@@ -241,6 +371,7 @@ export class LlmService implements LlmServiceInterface {
     if (cfg.provider === 'openai') {
       const body: Record<string, unknown> = {
         model: cfg.model,
+        stream: false,
         temperature: 0.4,
         messages: [
           { role: 'system', content: systemPrompt },
@@ -259,14 +390,11 @@ export class LlmService implements LlmServiceInterface {
         },
         body: JSON.stringify(body),
       });
+      const rawText = await resp.text();
       if (!resp.ok) {
-        const errText = await resp.text();
-        throw new Error(`OpenAI API error (${resp.status}): ${errText.slice(0, 300)}`);
+        throw new Error(`OpenAI API error (${resp.status}): ${rawText.slice(0, 300)}`);
       }
-      const data = (await resp.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      return data.choices?.[0]?.message?.content || '';
+      return parseOpenAiCompatibleContent(rawText);
     }
 
     // Anthropic Claude Messages API
@@ -452,8 +580,9 @@ BALAS HANYA DALAM FORMAT JSON VALID DENGAN STRUKTUR PERSIS SEPERTI INI:
       })
       .join('\n');
 
+    // Privacy firewall: saved WhatsApp contact names are excluded from LLM prompts
     const userPrompt = `PROFIL LEAD SAAT INI:
-Nama: ${input.conversation.name}
+Nama: Customer
 Stage Saat Ini: ${input.conversation.lead_stage}
 Minat: ${input.conversation.lead_interest || '-'}
 Budget: ${input.conversation.lead_budget || '-'}

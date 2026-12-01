@@ -1,13 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Bot,
   CheckCheck,
   Clock,
+  File,
+  FileText,
+  Film,
+  FolderOpen,
   GraduationCap,
   MessageSquare,
   Search,
   Sparkles,
   User,
+  UserCheck,
+  UserPlus,
+  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type {
@@ -18,9 +25,11 @@ import type {
   LeadStage,
   Persona,
   RagSourceRef,
+  SavedContact,
   Tag,
 } from '../types';
 import { DirectiveComposer } from './DirectiveComposer';
+import { DriveMediaPanel } from './DriveMediaPanel';
 import { LeadInspector } from './LeadInspector';
 import { SamplePickerModal } from './SamplePickerModal';
 
@@ -29,6 +38,7 @@ interface InboxViewProps {
   onSelectJid: (jid: string | null) => void;
   refreshSignal: number;
   onSamplesChanged: () => void;
+  onOpenSetup?: () => void;
 }
 
 type QueueTab = 'unanswered' | 'needs_supervisor' | 'auto' | 'all';
@@ -48,6 +58,7 @@ export function InboxView({
   onSelectJid,
   refreshSignal,
   onSamplesChanged,
+  onOpenSetup,
 }: InboxViewProps) {
   const [tab, setTab] = useState<QueueTab>('unanswered');
   const [stageFilter, setStageFilter] = useState('all');
@@ -66,6 +77,15 @@ export function InboxView({
   const [tags, setTags] = useState<Tag[]>([]);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [showSamplePicker, setShowSamplePicker] = useState(false);
+  const [rightPanelTab, setRightPanelTab] = useState<'inspector' | 'media'>('inspector');
+  const [savedContact, setSavedContact] = useState<SavedContact | null>(null);
+  const [showContactModal, setShowContactModal] = useState(false);
+  const [contactFullName, setContactFullName] = useState('');
+  const [contactCompany, setContactCompany] = useState('');
+  const [contactEmail, setContactEmail] = useState('');
+  const [contactNotes, setContactNotes] = useState('');
+  const [savingContact, setSavingContact] = useState(false);
+  const [contactMsg, setContactMsg] = useState<string | null>(null);
 
   const loadList = async () => {
     const res = await api.listConversations({ tab, stage: stageFilter, q });
@@ -78,14 +98,54 @@ export function InboxView({
 
   const loadDetail = async (jid: string) => {
     try {
-      const res = await api.getConversationDetail(jid);
+      const [res, contactRes] = await Promise.all([
+        api.getConversationDetail(jid),
+        api.getContactByJid(jid).catch(() => ({ contact: null })),
+      ]);
       setActiveConv(res.conversation);
       setMessages(res.messages);
       setPendingDraft(res.pendingDraft);
+      setSavedContact(contactRes.contact);
     } catch {
       setActiveConv(null);
       setMessages([]);
       setPendingDraft(null);
+      setSavedContact(null);
+    }
+  };
+
+  const openContactModal = () => {
+    if (!activeConv) return;
+    setContactFullName(savedContact?.full_name || activeConv.name || activeConv.phone);
+    setContactCompany(savedContact?.company || '');
+    setContactEmail(savedContact?.email || '');
+    setContactNotes(savedContact?.notes || '');
+    setContactMsg(null);
+    setShowContactModal(true);
+  };
+
+  const handleSaveQuickContact = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeConv || !contactFullName.trim()) return;
+    setSavingContact(true);
+    setContactMsg(null);
+    try {
+      const res = await api.saveContact({
+        jid: activeConv.jid,
+        phone: activeConv.phone,
+        full_name: contactFullName.trim(),
+        company: contactCompany.trim() || undefined,
+        email: contactEmail.trim() || undefined,
+        notes: contactNotes.trim() || undefined,
+        save_on_phone: true,
+      });
+      setSavedContact(res.contact);
+      setShowContactModal(false);
+      await Promise.all([loadDetail(activeConv.jid), loadList()]);
+    } catch (err) {
+      setContactMsg(err instanceof Error ? err.message : 'Gagal menyimpan kontak');
+    } finally {
+      setSavingContact(false);
     }
   };
 
@@ -343,9 +403,31 @@ export function InboxView({
             {/* Chat Header */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h3 className="font-bold text-slate-900">{activeConv.name}</h3>
                   <span className="text-xs text-slate-500">+{activeConv.phone}</span>
+                  <button
+                    type="button"
+                    onClick={openContactModal}
+                    title="Kontak disimpan ke WhatsApp & terisolasi dari learning AI"
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                      savedContact
+                        ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                        : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700'
+                    }`}
+                  >
+                    {savedContact ? (
+                      <>
+                        <UserCheck className="h-3 w-3" />
+                        {savedContact.wa_synced === 1 ? 'Kontak WA Tersimpan' : 'Kontak Tersimpan (Pending WA)'}
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus className="h-3 w-3" />
+                        Simpan Kontak WA
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
 
@@ -373,6 +455,21 @@ export function InboxView({
                 >
                   <GraduationCap className="h-3.5 w-3.5" />
                   Ambil Sample Latih
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRightPanelTab((prev) => (prev === 'media' ? 'inspector' : 'media'))
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                    rightPanelTab === 'media'
+                      ? 'border-emerald-500 bg-emerald-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  Media Drive
                 </button>
 
                 {activeConv.is_unanswered === 1 && (
@@ -434,6 +531,31 @@ export function InboxView({
                         )}
                       </div>
 
+                      {msg.media_type && (
+                        <div className="mb-1.5 overflow-hidden rounded-xl border border-black/10 bg-black/15">
+                          {msg.media_type === 'image' && msg.media_drive_id ? (
+                            <img
+                              src={`/api/gdrive/files/${encodeURIComponent(msg.media_drive_id)}/preview`}
+                              alt={msg.media_name || 'Gambar Drive'}
+                              loading="lazy"
+                              className="max-h-52 w-full bg-slate-900/20 object-cover"
+                            />
+                          ) : null}
+                          <div className="flex items-center gap-2 px-2.5 py-1.5 text-xs">
+                            {msg.media_type === 'video' ? (
+                              <Film className="h-4 w-4 shrink-0" />
+                            ) : msg.media_type === 'pdf' ? (
+                              <FileText className="h-4 w-4 shrink-0" />
+                            ) : (
+                              <File className="h-4 w-4 shrink-0" />
+                            )}
+                            <span className="truncate font-medium">
+                              {msg.media_name || msg.media_type}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
                       <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
 
                       {msg.directive_used && (
@@ -474,13 +596,52 @@ export function InboxView({
             />
           </div>
 
-          <LeadInspector
-            conversation={activeConv}
-            tags={tags}
-            personas={personas}
-            onUpdateLead={handleUpdateLead}
-            onUpdateMode={handleUpdateModeMeta}
-          />
+          <div className="flex w-80 shrink-0 flex-col border-l border-slate-200 bg-white">
+            <div className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-50 p-1.5 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setRightPanelTab('inspector')}
+                className={`rounded-lg py-1.5 transition ${
+                  rightPanelTab === 'inspector'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Lead & AI
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightPanelTab('media')}
+                className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+                  rightPanelTab === 'media'
+                    ? 'bg-white text-emerald-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                Media Drive
+              </button>
+            </div>
+
+            {rightPanelTab === 'inspector' ? (
+              <LeadInspector
+                embedded
+                conversation={activeConv}
+                tags={tags}
+                personas={personas}
+                onUpdateLead={handleUpdateLead}
+                onUpdateMode={handleUpdateModeMeta}
+              />
+            ) : (
+              <DriveMediaPanel
+                selectedJid={activeConv.jid}
+                onOpenSetup={onOpenSetup}
+                onMediaSent={() => {
+                  void Promise.all([loadDetail(activeConv.jid), loadList()]);
+                }}
+              />
+            )}
+          </div>
         </>
       )}
 
@@ -491,6 +652,105 @@ export function InboxView({
           onClose={() => setShowSamplePicker(false)}
           onSaved={onSamplesChanged}
         />
+      )}
+
+      {showContactModal && activeConv && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={(e) => void handleSaveQuickContact(e)}
+            className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {savedContact ? 'Perbarui Kontak WhatsApp' : 'Simpan sebagai Kontak WhatsApp'}
+                </h3>
+                <p className="text-xs text-slate-500">+{activeConv.phone}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowContactModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] text-indigo-900">
+              Kontak disinkronkan ke WhatsApp dan <strong>terisolasi penuh</strong> dari data latih /
+              learning LLM AI.
+            </div>
+
+            {contactMsg && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {contactMsg}
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Nama Kontak *
+              </label>
+              <input
+                type="text"
+                required
+                value={contactFullName}
+                onChange={(e) => setContactFullName(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Perusahaan
+                </label>
+                <input
+                  type="text"
+                  value={contactCompany}
+                  onChange={(e) => setContactCompany(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">Email</label>
+                <input
+                  type="email"
+                  value={contactEmail}
+                  onChange={(e) => setContactEmail(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Catatan</label>
+              <textarea
+                rows={2}
+                value={contactNotes}
+                onChange={(e) => setContactNotes(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowContactModal(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingContact}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {savingContact ? 'Menyimpan...' : 'Simpan & Sync ke WhatsApp'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

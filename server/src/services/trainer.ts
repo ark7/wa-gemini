@@ -1,5 +1,6 @@
 import { AppRepository } from '../db/repositories.js';
 import type { AnonymizedTurn, Persona, ScenarioTag, TrainingSample } from '../types.js';
+import { scrubContactPiiFromTurns } from './anonymizer.js';
 import type { LlmServiceInterface } from './llm.js';
 import { cosineSimilarity, lexicalScore, RagService } from './rag.js';
 
@@ -20,7 +21,9 @@ export class TrainerService {
     anonymized_turns: AnonymizedTurn[];
     supervisor_note?: string;
   }): Promise<TrainingSample> {
-    const text = this.sampleToSearchText(input.anonymized_turns, input.title, input.scenario_tag);
+    const pii = this.repo.listContactPiiTerms();
+    const sanitizedTurns = scrubContactPiiFromTurns(input.anonymized_turns, pii);
+    const text = this.sampleToSearchText(sanitizedTurns, input.title, input.scenario_tag);
     let embedding: number[] | null = null;
     try {
       embedding = await this.llm.embedText(text);
@@ -31,7 +34,7 @@ export class TrainerService {
     return this.repo.createTrainingSample({
       title: input.title.trim(),
       scenario_tag: input.scenario_tag,
-      anonymized_turns: input.anonymized_turns,
+      anonymized_turns: sanitizedTurns,
       supervisor_note: input.supervisor_note || '',
       embedding,
     });
@@ -49,10 +52,15 @@ export class TrainerService {
     const existing = this.repo.getTrainingSample(id);
     if (!existing) return null;
 
+    const pii = this.repo.listContactPiiTerms();
+    const sanitizedPatchTurns = patch.anonymized_turns
+      ? scrubContactPiiFromTurns(patch.anonymized_turns, pii)
+      : undefined;
+
     let embedding: number[] | null | undefined = undefined;
-    if (patch.anonymized_turns || patch.title || patch.scenario_tag) {
+    if (sanitizedPatchTurns || patch.title || patch.scenario_tag) {
       const text = this.sampleToSearchText(
-        patch.anonymized_turns ?? existing.anonymized_turns,
+        sanitizedPatchTurns ?? existing.anonymized_turns,
         patch.title ?? existing.title,
         patch.scenario_tag ?? existing.scenario_tag,
       );
@@ -63,7 +71,11 @@ export class TrainerService {
       }
     }
 
-    return this.repo.updateTrainingSample(id, { ...patch, embedding });
+    return this.repo.updateTrainingSample(id, {
+      ...patch,
+      ...(sanitizedPatchTurns ? { anonymized_turns: sanitizedPatchTurns } : {}),
+      embedding,
+    });
   }
 
   async trainPersona(personaId: string, sampleIds: string[]): Promise<Persona> {
@@ -71,9 +83,14 @@ export class TrainerService {
     if (!persona) {
       throw new Error('Persona tidak ditemukan.');
     }
+    const pii = this.repo.listContactPiiTerms();
     const samples = sampleIds
       .map((id) => this.repo.getTrainingSample(id))
-      .filter((s): s is TrainingSample => s !== null);
+      .filter((s): s is TrainingSample => s !== null)
+      .map((s) => ({
+        ...s,
+        anonymized_turns: scrubContactPiiFromTurns(s.anonymized_turns, pii),
+      }));
 
     if (samples.length === 0) {
       throw new Error('Pilih minimal 1 sample chat anonim untuk melatih persona.');

@@ -1,4 +1,5 @@
 export type LlmProvider = 'ninerouter' | 'gemini' | 'openai' | 'claude';
+export type GDriveAuthMode = 'service_account' | 'oauth';
 export type AiMode = 'auto' | 'hybrid' | 'manual';
 export type LeadStage =
   | 'new'
@@ -57,6 +58,8 @@ export interface Conversation {
   tags?: Tag[];
 }
 
+export type MediaType = 'image' | 'video' | 'pdf' | 'document';
+
 export interface ChatMessage {
   id: string;
   wa_message_id: string | null;
@@ -66,6 +69,10 @@ export interface ChatMessage {
   directive_used: string;
   rag_sources: RagSourceRef[];
   persona_name: string;
+  media_type?: MediaType | null;
+  media_name?: string | null;
+  media_mime?: string | null;
+  media_drive_id?: string | null;
   created_at: number;
 }
 
@@ -169,12 +176,34 @@ export interface AppSettings {
   business_name: string;
   sales_persona_notes: string;
   closing_cta: string;
+  device_name: string;
+  gdrive_auth_mode: GDriveAuthMode;
+  gdrive_service_account_json: string;
+  gdrive_oauth_client_id: string;
+  gdrive_oauth_client_secret: string;
+  gdrive_oauth_refresh_token: string;
+  gdrive_root_folder_id: string;
+  gdrive_media_folder_id: string;
+  gdrive_media_folder_name: string;
+  gdrive_auto_sync_hours: string;
+  gdrive_last_sync_at: string;
+  gdrive_last_sync_summary: string;
+  repo_url: string;
+  repo_branch: string;
+  repo_token: string;
 }
 
 export interface MaskedSettings
   extends Omit<
     AppSettings,
-    'ninerouter_api_key' | 'gemini_api_key' | 'openai_api_key' | 'claude_api_key'
+    | 'ninerouter_api_key'
+    | 'gemini_api_key'
+    | 'openai_api_key'
+    | 'claude_api_key'
+    | 'gdrive_service_account_json'
+    | 'gdrive_oauth_client_secret'
+    | 'gdrive_oauth_refresh_token'
+    | 'repo_token'
   > {
   ninerouter_api_key_masked: string;
   ninerouter_api_key_set: boolean;
@@ -184,4 +213,28 @@ export interface MaskedSettings
   openai_api_key_set: boolean;
   claude_api_key_masked: string;
   claude_api_key_set: boolean;
+  gdrive_service_account_set: boolean;
+  gdrive_service_account_email: string;
+  gdrive_oauth_client_secret_masked: string;
+  gdrive_oauth_client_secret_set: boolean;
+  gdrive_oauth_connected: boolean;
+  repo_token_masked: string;
+  repo_token_set: boolean;
+}
+
+export interface SavedContact {
+  jid: string;
+  phone: string;
+  full_name: string;
+  first_name: string;
+  company: string;
+  email: string;
+  notes: string;
+  source: 'manual' | 'wa_sync';
+  wa_synced: number;
+  wa_synced_at: number | null;
+  wa_sync_error: string;
+  save_on_phone: number;
+  created_at: number;
+  updated_at: number;
 }

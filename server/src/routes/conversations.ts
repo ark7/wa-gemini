@@ -109,6 +109,28 @@ export function createConversationsRouter(
     }
   });
 
+  const sendDriveMediaSchema = z.object({
+    fileId: z.string().min(1, 'File ID wajib diisi'),
+    caption: z.string().optional(),
+  });
+
+  router.post('/:jid/send-drive-media', async (req, res) => {
+    const jid = decodeURIComponent(req.params.jid);
+    const parsed = sendDriveMediaSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Payload media tidak valid' });
+      return;
+    }
+    try {
+      const result = await orchestrator.sendDriveMediaMessage(jid, parsed.data);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengirim media dari Google Drive',
+      });
+    }
+  });
+
   router.post('/:jid/mark-answered', (req, res) => {
     const jid = decodeURIComponent(req.params.jid);
     const updated = repo.markConversationAnswered(jid);

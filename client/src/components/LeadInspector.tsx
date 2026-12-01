@@ -6,6 +6,7 @@ interface LeadInspectorProps {
   conversation: Conversation;
   tags: Tag[];
   personas: Persona[];
+  embedded?: boolean;
   onUpdateLead: (patch: {
     lead_stage?: LeadStage;
     lead_stage_locked?: boolean;
@@ -34,6 +35,7 @@ export function LeadInspector({
   conversation,
   tags,
   personas,
+  embedded = false,
   onUpdateLead,
   onUpdateMode,
 }: LeadInspectorProps) {
@@ -76,7 +78,13 @@ export function LeadInspector({
   };
 
   return (
-    <aside className="flex w-80 shrink-0 flex-col overflow-y-auto border-l border-slate-200 bg-white p-4">
+    <aside
+      className={
+        embedded
+          ? 'flex min-h-0 flex-1 flex-col overflow-y-auto bg-white p-4'
+          : 'flex w-80 shrink-0 flex-col overflow-y-auto border-l border-slate-200 bg-white p-4'
+      }
+    >
       <div className="mb-4 border-b border-slate-100 pb-3">
         <h3 className="text-sm font-bold text-slate-900">Lead & AI Inspector</h3>
         <p className="text-xs text-slate-500">+{conversation.phone}</p>

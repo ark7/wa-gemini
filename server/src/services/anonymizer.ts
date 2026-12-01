@@ -60,13 +60,16 @@ export function anonymizeMessages(input: {
   messages: Array<Pick<ChatMessage, 'sender' | 'content'>>;
   customerName?: string;
   customerPhone?: string;
+  extraNames?: string[];
+  extraPhones?: string[];
   extraRedactTerms?: string[];
 }): AnonymizeResult {
   const summary = { names: 0, phones: 0, emails: 0, accounts: 0, custom: 0 };
 
   const nameTokens = new Set<string>();
-  if (input.customerName && input.customerName.trim()) {
-    const full = input.customerName.trim();
+  const collectName = (rawName: string) => {
+    const full = rawName.trim();
+    if (!full) return;
     if (full.length >= 3 && !/^\+?\d+$/.test(full)) {
       nameTokens.add(full);
     }
@@ -80,14 +83,19 @@ export function anonymizeMessages(input: {
         nameTokens.add(cleaned);
       }
     }
+  };
+  if (input.customerName) collectName(input.customerName);
+  for (const extraName of input.extraNames || []) {
+    collectName(extraName);
   }
 
   // Sort longer tokens first so full name matches before partial first name
   const sortedNameTokens = [...nameTokens].sort((a, b) => b.length - a.length);
 
-  const phoneDigits = (input.customerPhone || '').replace(/\D/g, '');
   const phoneVariants = new Set<string>();
-  if (phoneDigits.length >= 8) {
+  const collectPhone = (rawPhone: string) => {
+    const phoneDigits = rawPhone.replace(/\D/g, '');
+    if (phoneDigits.length < 8) return;
     phoneVariants.add(phoneDigits);
     if (phoneDigits.startsWith('62')) {
       phoneVariants.add(`0${phoneDigits.slice(2)}`);
@@ -96,6 +104,10 @@ export function anonymizeMessages(input: {
       phoneVariants.add(`62${phoneDigits.slice(1)}`);
       phoneVariants.add(`+62${phoneDigits.slice(1)}`);
     }
+  };
+  if (input.customerPhone) collectPhone(input.customerPhone);
+  for (const extraPhone of input.extraPhones || []) {
+    collectPhone(extraPhone);
   }
 
   const customTerms = (input.extraRedactTerms || [])
@@ -243,4 +255,25 @@ export function parseRawChatText(
     customerName: [...customerSpeakerNames].join(' '),
     extraRedactTerms,
   });
+}
+
+/**
+ * Scrubs saved contact PII (names, phones, companies, emails) from anonymized turns
+ * so saved WhatsApp contacts can never leak into LLM AI training data.
+ */
+export function scrubContactPiiFromTurns(
+  turns: AnonymizedTurn[],
+  pii: { names: string[]; phones: string[]; extraTerms: string[] },
+): AnonymizedTurn[] {
+  if (!turns.length) return [];
+  const mapped = turns.map((t) => ({
+    sender: (t.role === 'customer' ? 'customer' : 'ai') as ChatMessage['sender'],
+    content: t.text,
+  }));
+  return anonymizeMessages({
+    messages: mapped,
+    extraNames: pii.names,
+    extraPhones: pii.phones,
+    extraRedactTerms: pii.extraTerms,
+  }).turns;
 }

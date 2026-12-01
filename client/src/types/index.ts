@@ -56,6 +56,8 @@ export interface Conversation {
   tags?: Tag[];
 }
 
+export type MediaType = 'image' | 'video' | 'pdf' | 'document';
+
 export interface ChatMessage {
   id: string;
   wa_message_id: string | null;
@@ -65,6 +67,10 @@ export interface ChatMessage {
   directive_used: string;
   rag_sources: RagSourceRef[];
   persona_name: string;
+  media_type?: MediaType | null;
+  media_name?: string | null;
+  media_mime?: string | null;
+  media_drive_id?: string | null;
   created_at: number;
 }
 
@@ -190,4 +196,124 @@ export interface MaskedSettings {
   business_name: string;
   sales_persona_notes: string;
   closing_cta: string;
+  device_name: string;
+  gdrive_auth_mode: 'service_account' | 'oauth';
+  gdrive_service_account_set: boolean;
+  gdrive_service_account_email: string;
+  gdrive_oauth_client_id: string;
+  gdrive_oauth_client_secret_masked: string;
+  gdrive_oauth_client_secret_set: boolean;
+  gdrive_oauth_connected: boolean;
+  gdrive_root_folder_id: string;
+  gdrive_media_folder_id: string;
+  gdrive_media_folder_name: string;
+  gdrive_auto_sync_hours: string;
+  gdrive_last_sync_at: string;
+  gdrive_last_sync_summary: string;
+  repo_url: string;
+  repo_branch: string;
+  repo_token_masked: string;
+  repo_token_set: boolean;
+}
+
+export interface GDriveStatus {
+  configured: boolean;
+  authReady: boolean;
+  authMode: 'service_account' | 'oauth';
+  serviceAccountSet: boolean;
+  serviceAccountEmail: string;
+  oauthClientId: string;
+  oauthClientSecretSet: boolean;
+  oauthClientSecretMasked: string;
+  oauthConnected: boolean;
+  rootFolderId: string;
+  mediaFolderId: string;
+  mediaFolderName: string;
+  autoSyncHours: string;
+  lastSyncAt: number | null;
+  lastSyncSummary: string;
+  deviceName: string;
+}
+
+export interface DriveBrowseItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  size?: string;
+  modifiedTime?: string;
+  driveId?: string;
+  parents?: string[];
+  thumbnailLink?: string;
+  mediaType?: MediaType;
+}
+
+export interface DriveBrowseResult {
+  folder: DriveBrowseItem;
+  parentId: string | null;
+  folders: DriveBrowseItem[];
+  files: DriveBrowseItem[];
+  sharedDrives: Array<{ id: string; name: string }>;
+}
+
+export interface ChangelogCommit {
+  sha: string;
+  shortSha: string;
+  message: string;
+  author: string;
+  date: string;
+}
+
+export interface UpdateCheckResult {
+  checkedAt: number;
+  repoOwner: string;
+  repoName: string;
+  branch: string;
+  packageVersion: string;
+  hasGitRepo: boolean;
+  localCommit: string | null;
+  localShortCommit: string | null;
+  localCommitDate: string | null;
+  remoteCommit: string | null;
+  remoteShortCommit: string | null;
+  remoteCommitDate: string | null;
+  remoteMessage: string | null;
+  hasUpdate: boolean;
+  behindBy: number;
+  changelog: ChangelogCommit[];
+  error?: string;
+}
+
+export interface UpdaterStatus {
+  local: {
+    packageVersion: string;
+    hasGitRepo: boolean;
+    localCommit: string | null;
+    localShortCommit: string | null;
+    localCommitDate: string | null;
+  };
+  lastCheck: UpdateCheckResult | null;
+  isUpdating: boolean;
+  repoConfig: {
+    repo_url: string;
+    repo_branch: string;
+    repo_token_masked: string;
+    repo_token_set: boolean;
+  };
+}
+
+export interface SavedContact {
+  jid: string;
+  phone: string;
+  full_name: string;
+  first_name: string;
+  company: string;
+  email: string;
+  notes: string;
+  source: 'manual' | 'wa_sync';
+  wa_synced: number;
+  wa_synced_at: number | null;
+  wa_sync_error: string;
+  save_on_phone: number;
+  created_at: number;
+  updated_at: number;
 }
