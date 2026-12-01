@@ -71,6 +71,14 @@ jobs:
       - name: Compile Inno Setup Installer (.exe)
         run: iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" installer/windows/wa-gemini.iss
 
+      - name: Verify generated .exe and .zip outputs
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path dist-installer -Filter "WA-Gemini-Setup-*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Installer .exe was not generated in dist-installer/" }
+          Write-Host "Generated EXE: $($exe.Name) ($([Math]::Round($exe.Length / 1MB, 1)) MB)"
+          Get-ChildItem -Path dist-installer -File | Select-Object Name, Length
+
       - name: Upload Installer Artifacts
         uses: actions/upload-artifact@v4
         with:

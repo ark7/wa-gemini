@@ -62,12 +62,24 @@ function extractZip(zipPath, destDir) {
   fs.mkdirSync(destDir, { recursive: true });
 
   if (process.platform === 'win32') {
-    execFileSync(
-      'powershell',
-      ['-NoProfile', '-Command', `Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force`],
-      { stdio: 'inherit' },
-    );
-    return;
+    for (const attempt of [
+      () => execFileSync('tar', ['-xf', zipPath, '-C', destDir], { stdio: 'inherit' }),
+      () => execFileSync('7z', ['x', zipPath, `-o${destDir}`, '-y'], { stdio: 'pipe' }),
+      () =>
+        execFileSync(
+          'pwsh',
+          ['-NoProfile', '-Command', `Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force`],
+          { stdio: 'inherit' },
+        ),
+    ]) {
+      try {
+        attempt();
+        return;
+      } catch {
+        // try next extractor
+      }
+    }
+    throw new Error(`Unable to extract ZIP archive on Windows: ${zipPath}`);
   }
 
   try {
@@ -80,16 +92,28 @@ function extractZip(zipPath, destDir) {
 function createZip(sourceDir, outZipPath) {
   fs.rmSync(outZipPath, { force: true });
   if (process.platform === 'win32') {
-    execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-Command',
-        `Compress-Archive -Path '${path.join(sourceDir, '*')}' -DestinationPath '${outZipPath}' -CompressionLevel Optimal -Force`,
-      ],
-      { stdio: 'inherit' },
-    );
-    return;
+    for (const attempt of [
+      () => execFileSync('tar', ['-a', '-cf', outZipPath, '-C', sourceDir, '.'], { stdio: 'inherit' }),
+      () => execFileSync('7z', ['a', '-tzip', outZipPath, '.'], { cwd: sourceDir, stdio: 'inherit' }),
+      () =>
+        execFileSync(
+          'pwsh',
+          [
+            '-NoProfile',
+            '-Command',
+            `Compress-Archive -Path '${path.join(sourceDir, '*')}' -DestinationPath '${outZipPath}' -CompressionLevel Optimal -Force`,
+          ],
+          { stdio: 'inherit' },
+        ),
+    ]) {
+      try {
+        attempt();
+        return;
+      } catch {
+        // try next archiver
+      }
+    }
+    throw new Error(`Unable to create ZIP archive on Windows: ${outZipPath}`);
   }
 
   try {
