@@ -267,6 +267,8 @@ export interface DriveBrowseResult {
   sharedDrives: Array<{ id: string; name: string }>;
 }
 
+export type AppUpdateMode = 'desktop-nsis' | 'desktop-portable' | 'git' | 'source';
+
 export interface ChangelogCommit {
   sha: string;
   shortSha: string;
@@ -275,12 +277,44 @@ export interface ChangelogCommit {
   date: string;
 }
 
+export interface ReleaseAssetInfo {
+  id: number;
+  name: string;
+  size: number;
+  apiUrl: string;
+  browserDownloadUrl: string;
+}
+
+export interface UpdaterProgress {
+  stage:
+    | 'idle'
+    | 'checking'
+    | 'backing_up'
+    | 'downloading'
+    | 'verifying'
+    | 'launching'
+    | 'installing'
+    | 'done'
+    | 'error';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+}
+
 export interface UpdateCheckResult {
   checkedAt: number;
+  appMode?: AppUpdateMode;
   repoOwner: string;
   repoName: string;
   branch: string;
   packageVersion: string;
+  latestVersion?: string | null;
+  releaseTag?: string | null;
+  releaseName?: string | null;
+  releaseNotes?: string | null;
+  releaseUrl?: string | null;
+  installerAsset?: ReleaseAssetInfo | null;
   hasGitRepo: boolean;
   localCommit: string | null;
   localShortCommit: string | null;
@@ -298,6 +332,7 @@ export interface UpdateCheckResult {
 export interface UpdaterStatus {
   local: {
     packageVersion: string;
+    appMode?: AppUpdateMode;
     hasGitRepo: boolean;
     localCommit: string | null;
     localShortCommit: string | null;
@@ -305,11 +340,13 @@ export interface UpdaterStatus {
   };
   lastCheck: UpdateCheckResult | null;
   isUpdating: boolean;
+  progress?: UpdaterProgress;
   repoConfig: {
     repo_url: string;
     repo_branch: string;
     repo_token_masked: string;
     repo_token_set: boolean;
+    bundled_token_set?: boolean;
   };
 }
 

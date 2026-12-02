@@ -72,6 +72,29 @@ function injectBundledOAuthJson(targetDir) {
   console.log('[desktop-bundle] Bundled config/google-oauth-client.json included.');
 }
 
+function injectBundledUpdaterToken(targetDir) {
+  const envToken = process.env.WA_GEMINI_UPDATER_TOKEN?.trim();
+  const localFile = path.join(ROOT, 'config', 'updater-token.json');
+  let payload = '';
+  if (envToken) {
+    payload = JSON.stringify({ token: envToken });
+  } else if (fs.existsSync(localFile)) {
+    const raw = fs.readFileSync(localFile, 'utf8').trim();
+    if (raw) {
+      JSON.parse(raw);
+      payload = raw;
+    }
+  }
+  if (!payload) {
+    console.log('[desktop-bundle] No bundled updater token provided (public repo mode).');
+    return;
+  }
+  const cfgDir = path.join(targetDir, 'config');
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(path.join(cfgDir, 'updater-token.json'), payload, 'utf8');
+  console.log('[desktop-bundle] Bundled config/updater-token.json included.');
+}
+
 async function ensureNodeWinZip() {
   fs.mkdirSync(CACHE_DIR, { recursive: true });
   const cachedPath = path.join(CACHE_DIR, NODE_ZIP_NAME);
@@ -198,6 +221,7 @@ async function main() {
     fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(BUNDLE_DIR, 'package.json'));
     fs.copyFileSync(icoPath, path.join(BUNDLE_DIR, 'wa-gemini.ico'));
     injectBundledOAuthJson(BUNDLE_DIR);
+    injectBundledUpdaterToken(BUNDLE_DIR);
 
     let commitSha = null;
     try {

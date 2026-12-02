@@ -411,10 +411,14 @@ export const api = {
   applyRepoUpdate: () =>
     request<{
       ok: boolean;
-      mode: 'git' | 'tarball';
+      mode: string;
+      fromVersion?: string;
+      toVersion?: string | null;
       fromCommit: string | null;
       toCommit: string | null;
       backupPath: string | null;
+      installerPath?: string | null;
+      launchingInstaller?: boolean;
       logs: string[];
       needsRestart: boolean;
     }>('/api/updater/apply', { method: 'POST' }),

@@ -1,15 +1,18 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import type { Server as SocketServer } from 'socket.io';
 import { resolveDataDir } from '../db/database.js';
 import type { AppRepository } from '../db/repositories.js';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PROJECT_ROOT = path.resolve(__dirname, '..', '..', '..');
+
+export type AppUpdateMode = 'desktop-nsis' | 'desktop-portable' | 'git' | 'source';
 
 export interface ChangelogCommit {
   sha: string;
@@ -19,12 +22,44 @@ export interface ChangelogCommit {
   date: string;
 }
 
+export interface ReleaseAssetInfo {
+  id: number;
+  name: string;
+  size: number;
+  apiUrl: string;
+  browserDownloadUrl: string;
+}
+
+export interface UpdaterProgress {
+  stage:
+    | 'idle'
+    | 'checking'
+    | 'backing_up'
+    | 'downloading'
+    | 'verifying'
+    | 'launching'
+    | 'installing'
+    | 'done'
+    | 'error';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+}
+
 export interface UpdateCheckResult {
   checkedAt: number;
+  appMode: AppUpdateMode;
   repoOwner: string;
   repoName: string;
   branch: string;
   packageVersion: string;
+  latestVersion?: string | null;
+  releaseTag?: string | null;
+  releaseName?: string | null;
+  releaseNotes?: string | null;
+  releaseUrl?: string | null;
+  installerAsset?: ReleaseAssetInfo | null;
   hasGitRepo: boolean;
   localCommit: string | null;
   localShortCommit: string | null;
@@ -37,6 +72,25 @@ export interface UpdateCheckResult {
   behindBy: number;
   changelog: ChangelogCommit[];
   error?: string;
+}
+
+export function compareSemver(a: string, b: string): number {
+  const cleanA = (a || '').trim().replace(/^v/i, '');
+  const cleanB = (b || '').trim().replace(/^v/i, '');
+  const [baseA, preA = ''] = cleanA.split('-');
+  const [baseB, preB = ''] = cleanB.split('-');
+  const partsA = baseA.split('.').map((n) => parseInt(n, 10) || 0);
+  const partsB = baseB.split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(partsA.length, partsB.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const va = partsA[i] || 0;
+    const vb = partsB[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  if (!preA && preB) return 1;
+  if (preA && !preB) return -1;
+  return 0;
 }
 
 export function parseGitHubRepoUrl(url: string): { owner: string; repo: string } | null {
@@ -53,14 +107,41 @@ export function parseGitHubRepoUrl(url: string): { owner: string; repo: string }
   return null;
 }
 
+function isDirWritable(dirPath: string): boolean {
+  try {
+    fs.mkdirSync(dirPath, { recursive: true });
+    fs.accessSync(dirPath, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class UpdaterService {
   private lastCheck: UpdateCheckResult | null = null;
   private isUpdating = false;
+  private io: SocketServer | null = null;
+  private progress: UpdaterProgress = {
+    stage: 'idle',
+    percent: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    message: '',
+  };
 
   constructor(
     private readonly repo: AppRepository,
     private readonly projectRoot: string = DEFAULT_PROJECT_ROOT,
   ) {}
+
+  attachSocketServer(io: SocketServer) {
+    this.io = io;
+  }
+
+  private setProgress(patch: Partial<UpdaterProgress>) {
+    this.progress = { ...this.progress, ...patch };
+    this.io?.emit('updater:progress', this.progress);
+  }
 
   private versionFilePath(): string {
     return path.join(this.projectRoot, '.wa-gemini-version.json');
@@ -77,8 +158,57 @@ export class UpdaterService {
     }
   }
 
+  detectAppMode(hasGitRepo: boolean): AppUpdateMode {
+    const forceMode = process.env.WA_GEMINI_APP_MODE?.trim().toLowerCase();
+    const isEmbeddedRuntime =
+      !hasGitRepo && fs.existsSync(path.join(this.projectRoot, 'runtime', 'node.exe'));
+
+    if (forceMode === 'desktop' || isEmbeddedRuntime) {
+      const variant = process.env.WA_GEMINI_DESKTOP_VARIANT?.trim().toLowerCase();
+      if (variant === 'portable' || Boolean(process.env.PORTABLE_EXECUTABLE_DIR)) {
+        return 'desktop-portable';
+      }
+      return 'desktop-nsis';
+    }
+
+    return hasGitRepo ? 'git' : 'source';
+  }
+
+  resolveUpdateToken(): { token: string; source: 'custom' | 'bundled' | 'none' } {
+    const customToken = this.repo.getSettings().repo_token?.trim();
+    if (customToken) {
+      return { token: customToken, source: 'custom' };
+    }
+
+    const envToken = process.env.WA_GEMINI_UPDATER_TOKEN?.trim();
+    if (envToken) {
+      return { token: envToken, source: 'bundled' };
+    }
+
+    const tokenFileCandidates = [
+      process.env.WA_GEMINI_UPDATER_TOKEN_PATH?.trim(),
+      path.join(this.projectRoot, 'config', 'updater-token.json'),
+    ].filter((p): p is string => Boolean(p));
+
+    for (const candidate of tokenFileCandidates) {
+      if (!fs.existsSync(candidate)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { token?: string };
+        const fileToken = parsed.token?.trim();
+        if (fileToken) {
+          return { token: fileToken, source: 'bundled' };
+        }
+      } catch {
+        // Ignore malformed updater token file
+      }
+    }
+
+    return { token: '', source: 'none' };
+  }
+
   async getLocalVersionInfo(): Promise<{
     packageVersion: string;
+    appMode: AppUpdateMode;
     hasGitRepo: boolean;
     localCommit: string | null;
     localShortCommit: string | null;
@@ -86,6 +216,7 @@ export class UpdaterService {
   }> {
     const packageVersion = this.getPackageVersion();
     const hasGitRepo = fs.existsSync(path.join(this.projectRoot, '.git'));
+    const appMode = this.detectAppMode(hasGitRepo);
 
     if (hasGitRepo) {
       try {
@@ -98,6 +229,7 @@ export class UpdaterService {
         });
         return {
           packageVersion,
+          appMode,
           hasGitRepo: true,
           localCommit,
           localShortCommit: localCommit.slice(0, 7),
@@ -112,15 +244,20 @@ export class UpdaterService {
       if (fs.existsSync(this.versionFilePath())) {
         const saved = JSON.parse(fs.readFileSync(this.versionFilePath(), 'utf8')) as {
           commit?: string;
+          commitSha?: string;
           updatedAt?: string;
+          packagedAt?: string;
         };
-        if (saved.commit) {
+        const commitHash = (saved.commit || saved.commitSha || '').trim();
+        const commitDate = (saved.updatedAt || saved.packagedAt || '').trim() || null;
+        if (commitHash) {
           return {
             packageVersion,
+            appMode,
             hasGitRepo,
-            localCommit: saved.commit,
-            localShortCommit: saved.commit.slice(0, 7),
-            localCommitDate: saved.updatedAt || null,
+            localCommit: commitHash,
+            localShortCommit: commitHash.slice(0, 7),
+            localCommitDate: commitDate,
           };
         }
       }
@@ -130,6 +267,7 @@ export class UpdaterService {
 
     return {
       packageVersion,
+      appMode,
       hasGitRepo,
       localCommit: null,
       localShortCommit: null,
@@ -140,30 +278,67 @@ export class UpdaterService {
   async getStatus() {
     const local = await this.getLocalVersionInfo();
     const settings = this.repo.getMaskedSettings();
+    const tokenInfo = this.resolveUpdateToken();
     return {
       local,
       lastCheck: this.lastCheck,
       isUpdating: this.isUpdating,
+      progress: this.progress,
       repoConfig: {
         repo_url: settings.repo_url,
         repo_branch: settings.repo_branch,
         repo_token_masked: settings.repo_token_masked,
         repo_token_set: settings.repo_token_set,
+        bundled_token_set: tokenInfo.source === 'bundled',
       },
+    };
+  }
+
+  private pickInstallerAsset(
+    assets: Array<{
+      id?: number;
+      name?: string;
+      size?: number;
+      url?: string;
+      browser_download_url?: string;
+    }>,
+    appMode: AppUpdateMode,
+  ): ReleaseAssetInfo | null {
+    const exeAssets = assets.filter((a) => /\.exe$/i.test(a.name || ''));
+    if (exeAssets.length === 0) return null;
+
+    let chosen =
+      appMode === 'desktop-portable'
+        ? exeAssets.find((a) => /WA-Gemini-Portable-.*\.exe$/i.test(a.name || '')) ||
+          exeAssets.find((a) => /portable/i.test(a.name || ''))
+        : exeAssets.find((a) => /WA-Gemini-Setup-.*\.exe$/i.test(a.name || '')) ||
+          exeAssets.find((a) => !/portable/i.test(a.name || ''));
+
+    if (!chosen) chosen = exeAssets[0];
+
+    return {
+      id: Number(chosen.id || 0),
+      name: String(chosen.name || 'WA-Gemini-Update.exe'),
+      size: Number(chosen.size || 0),
+      apiUrl: String(chosen.url || ''),
+      browserDownloadUrl: String(chosen.browser_download_url || ''),
     };
   }
 
   async checkForUpdates(): Promise<UpdateCheckResult> {
     const settings = this.repo.getSettings();
     const branch = settings.repo_branch?.trim() || 'main';
-    const token = settings.repo_token?.trim() || '';
+    const { token } = this.resolveUpdateToken();
     const parsed = parseGitHubRepoUrl(settings.repo_url || '');
     const local = await this.getLocalVersionInfo();
 
     if (!parsed) {
-      throw new Error('URL repositori GitHub tidak valid (contoh: https://github.com/ark7/wa-gemini).');
+      throw new Error(
+        'URL repositori GitHub tidak valid (contoh: https://github.com/ark7/wa-gemini).',
+      );
     }
 
+    const releasesPageUrl = `https://github.com/${parsed.owner}/${parsed.repo}/releases`;
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
       'User-Agent': 'wa-gemini-updater',
@@ -172,6 +347,101 @@ export class UpdaterService {
       headers.Authorization = `Bearer ${token}`;
     }
 
+    this.setProgress({
+      stage: 'checking',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      message: 'Memeriksa rilis terbaru di GitHub...',
+    });
+
+    // Windows Desktop (.exe): check GitHub Releases instead of raw git commits/tarballs
+    if (local.appMode === 'desktop-nsis' || local.appMode === 'desktop-portable') {
+      const relResp = await fetch(
+        `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/releases/latest`,
+        { headers },
+      );
+
+      if (!relResp.ok) {
+        const errBody = await relResp.text().catch(() => '');
+        const hint =
+          relResp.status === 404 || relResp.status === 401 || relResp.status === 403
+            ? 'Repo bersifat Private, terkena limit GitHub, atau belum ada rilis `.exe`. Pastikan repo diset Public saat download atau masukkan GitHub PAT (read-only) pada pengaturan update.'
+            : `GitHub Releases error (${relResp.status}): ${errBody.slice(0, 180)}`;
+        const failedResult: UpdateCheckResult = {
+          checkedAt: Date.now(),
+          repoOwner: parsed.owner,
+          repoName: parsed.repo,
+          branch,
+          ...local,
+          latestVersion: null,
+          releaseTag: null,
+          releaseName: null,
+          releaseNotes: null,
+          releaseUrl: releasesPageUrl,
+          installerAsset: null,
+          remoteCommit: null,
+          remoteShortCommit: null,
+          remoteCommitDate: null,
+          remoteMessage: null,
+          hasUpdate: false,
+          behindBy: 0,
+          changelog: [],
+          error: hint,
+        };
+        this.lastCheck = failedResult;
+        this.setProgress({ stage: 'error', message: hint });
+        return failedResult;
+      }
+
+      const relData = (await relResp.json()) as {
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        html_url?: string;
+        published_at?: string;
+        assets?: Array<{
+          id?: number;
+          name?: string;
+          size?: number;
+          url?: string;
+          browser_download_url?: string;
+        }>;
+      };
+
+      const releaseTag = (relData.tag_name || '').trim() || null;
+      const latestVersion = releaseTag ? releaseTag.replace(/^v/i, '') : null;
+      const installerAsset = this.pickInstallerAsset(relData.assets || [], local.appMode);
+      const hasUpdate = Boolean(
+        latestVersion && compareSemver(latestVersion, local.packageVersion) > 0,
+      );
+
+      const result: UpdateCheckResult = {
+        checkedAt: Date.now(),
+        repoOwner: parsed.owner,
+        repoName: parsed.repo,
+        branch,
+        ...local,
+        latestVersion,
+        releaseTag,
+        releaseName: relData.name || releaseTag,
+        releaseNotes: relData.body || '',
+        releaseUrl: relData.html_url || releasesPageUrl,
+        installerAsset,
+        remoteCommit: null,
+        remoteShortCommit: releaseTag,
+        remoteCommitDate: relData.published_at || null,
+        remoteMessage: relData.name || releaseTag,
+        hasUpdate,
+        behindBy: hasUpdate ? 1 : 0,
+        changelog: [],
+      };
+      this.lastCheck = result;
+      this.setProgress({ stage: 'idle', message: '' });
+      return result;
+    }
+
+    // Developer Git / Source mode: compare commits on branch
     let remoteCommit: string | null = null;
     let remoteCommitDate: string | null = null;
     let remoteMessage: string | null = null;
@@ -223,7 +493,6 @@ export class UpdaterService {
         behindBy = 1;
       }
     } else if (local.hasGitRepo) {
-      // Fallback for private repo when git credential/gh is configured on host without PAT in DB
       try {
         const { stdout } = await execFileAsync(
           'git',
@@ -234,7 +503,8 @@ export class UpdaterService {
         if (firstSha && /^[0-9a-f]{40}$/i.test(firstSha)) {
           remoteCommit = firstSha;
           behindBy = local.localCommit && local.localCommit !== remoteCommit ? 1 : 0;
-          remoteMessage = 'Terdeteksi melalui git remote (isi GitHub PAT untuk melihat detail changelog).';
+          remoteMessage =
+            'Terdeteksi melalui git remote (isi GitHub PAT untuk melihat detail changelog).';
         }
       } catch {
         // handled below
@@ -253,6 +523,7 @@ export class UpdaterService {
         repoName: parsed.repo,
         branch,
         ...local,
+        releaseUrl: releasesPageUrl,
         remoteCommit: null,
         remoteShortCommit: null,
         remoteCommitDate: null,
@@ -263,6 +534,7 @@ export class UpdaterService {
         error: hint,
       };
       this.lastCheck = failedResult;
+      this.setProgress({ stage: 'error', message: hint });
       return failedResult;
     }
 
@@ -276,6 +548,7 @@ export class UpdaterService {
       repoName: parsed.repo,
       branch,
       ...local,
+      releaseUrl: releasesPageUrl,
       remoteCommit,
       remoteShortCommit: remoteCommit.slice(0, 7),
       remoteCommitDate,
@@ -285,6 +558,7 @@ export class UpdaterService {
       changelog,
     };
     this.lastCheck = result;
+    this.setProgress({ stage: 'idle', message: '' });
     return result;
   }
 
@@ -321,12 +595,159 @@ export class UpdaterService {
     }
   }
 
-  async applyUpdate(): Promise<{
+  private async downloadReleaseAsset(
+    asset: ReleaseAssetInfo,
+    destPath: string,
+    token: string,
+  ): Promise<void> {
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    const partPath = `${destPath}.part`;
+    fs.rmSync(partPath, { force: true });
+
+    let resp: Response;
+    if (token && asset.apiUrl) {
+      const apiResp = await fetch(asset.apiUrl, {
+        headers: {
+          Accept: 'application/octet-stream',
+          Authorization: `Bearer ${token}`,
+          'User-Agent': 'wa-gemini-updater',
+        },
+        redirect: 'manual',
+      });
+      if (apiResp.status >= 300 && apiResp.status < 400) {
+        const location = apiResp.headers.get('location');
+        if (!location) {
+          throw new Error('Redirect download GitHub Release tidak memiliki header Location.');
+        }
+        // Strip Authorization when following redirect to S3 / Azure blob storage
+        resp = await fetch(location, {
+          headers: { 'User-Agent': 'wa-gemini-updater' },
+        });
+      } else {
+        resp = apiResp;
+      }
+    } else {
+      const downloadUrl = asset.browserDownloadUrl || asset.apiUrl;
+      if (!downloadUrl) {
+        throw new Error('URL unduhan file .exe tidak ditemukan pada rilis GitHub.');
+      }
+      resp = await fetch(downloadUrl, {
+        headers: { 'User-Agent': 'wa-gemini-updater' },
+      });
+    }
+
+    if (!resp.ok) {
+      throw new Error(`Gagal mengunduh ${asset.name} dari GitHub (HTTP ${resp.status}).`);
+    }
+
+    const totalBytes = Number(resp.headers.get('content-length') || asset.size || 0);
+    let downloadedBytes = 0;
+    let lastEmitAt = 0;
+    let lastEmitPct = -1;
+
+    this.setProgress({
+      stage: 'downloading',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes,
+      message: `Mengunduh ${asset.name}...`,
+    });
+
+    const fd = fs.openSync(partPath, 'w');
+    try {
+      if (resp.body && typeof resp.body.getReader === 'function') {
+        const reader = resp.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            fs.writeSync(fd, value);
+            downloadedBytes += value.byteLength;
+            const pct = totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+            const now = Date.now();
+            if (pct !== lastEmitPct && (now - lastEmitAt >= 200 || pct === 100)) {
+              lastEmitAt = now;
+              lastEmitPct = pct;
+              this.setProgress({
+                stage: 'downloading',
+                percent: pct,
+                downloadedBytes,
+                totalBytes,
+                message: `Mengunduh ${asset.name} (${pct}%)...`,
+              });
+            }
+          }
+        }
+      } else {
+        const buf = Buffer.from(await resp.arrayBuffer());
+        fs.writeSync(fd, buf);
+        downloadedBytes = buf.byteLength;
+        this.setProgress({
+          stage: 'downloading',
+          percent: 100,
+          downloadedBytes,
+          totalBytes: downloadedBytes,
+          message: `Mengunduh ${asset.name} (100%)...`,
+        });
+      }
+    } catch (err) {
+      fs.closeSync(fd);
+      fs.rmSync(partPath, { force: true });
+      throw err;
+    }
+    fs.closeSync(fd);
+
+    this.setProgress({
+      stage: 'verifying',
+      percent: 100,
+      downloadedBytes,
+      totalBytes: totalBytes || downloadedBytes,
+      message: `Memverifikasi file ${asset.name}...`,
+    });
+
+    const stat = fs.statSync(partPath);
+    if (stat.size < 2) {
+      fs.rmSync(partPath, { force: true });
+      throw new Error(`File ${asset.name} yang diunduh kosong atau korup.`);
+    }
+    if (asset.size > 0 && stat.size !== asset.size) {
+      fs.rmSync(partPath, { force: true });
+      throw new Error(
+        `Ukuran file unduhan tidak lengkap (${stat.size} bytes vs ${asset.size} bytes). Silakan coba lagi.`,
+      );
+    }
+
+    const headerBuf = Buffer.alloc(2);
+    const readFd = fs.openSync(partPath, 'r');
+    try {
+      fs.readSync(readFd, headerBuf, 0, 2, 0);
+    } finally {
+      fs.closeSync(readFd);
+    }
+    if (headerBuf[0] !== 0x4d || headerBuf[1] !== 0x5a) {
+      fs.rmSync(partPath, { force: true });
+      throw new Error(
+        `File ${asset.name} bukan executable Windows (.exe) yang valid (kemungkinan halaman error GitHub).`,
+      );
+    }
+
+    fs.rmSync(destPath, { force: true });
+    fs.renameSync(partPath, destPath);
+  }
+
+  async applyUpdate(options?: {
+    skipExit?: boolean;
+    launcher?: (cmd: string, args: string[]) => void;
+  }): Promise<{
     ok: boolean;
-    mode: 'git' | 'tarball';
+    mode: AppUpdateMode | 'tarball';
+    fromVersion?: string;
+    toVersion?: string | null;
     fromCommit: string | null;
     toCommit: string | null;
     backupPath: string | null;
+    installerPath?: string | null;
+    launchingInstaller?: boolean;
     logs: string[];
     needsRestart: boolean;
   }> {
@@ -343,17 +764,149 @@ export class UpdaterService {
         throw new Error(check.error);
       }
 
+      this.setProgress({
+        stage: 'backing_up',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: 'Membuat backup database pra-update...',
+      });
       const backupPath = this.createPreUpdateBackup();
       if (backupPath) {
         logs.push(`Backup database pra-update disimpan: ${path.basename(backupPath)}`);
       }
 
+      const { token } = this.resolveUpdateToken();
+
+      // ==================== WINDOWS DESKTOP (.exe) UPDATE ====================
+      if (check.appMode === 'desktop-nsis' || check.appMode === 'desktop-portable') {
+        if (!check.installerAsset) {
+          throw new Error(
+            `File installer .exe tidak ditemukan pada rilis ${check.releaseTag || 'terbaru'}. Silakan unduh manual di: ${check.releaseUrl}`,
+          );
+        }
+
+        let targetDir = path.join(os.tmpdir(), 'wa-gemini-update');
+        if (check.appMode === 'desktop-portable') {
+          const portableDir = process.env.WA_GEMINI_PORTABLE_DIR?.trim();
+          const downloadsDir = path.join(os.homedir(), 'Downloads');
+          if (portableDir && isDirWritable(portableDir)) {
+            targetDir = portableDir;
+          } else if (isDirWritable(downloadsDir)) {
+            targetDir = downloadsDir;
+          }
+        }
+        const destPath = path.join(targetDir, check.installerAsset.name);
+
+        logs.push(`Mengunduh ${check.installerAsset.name} (${check.releaseTag})...`);
+        await this.downloadReleaseAsset(check.installerAsset, destPath, token);
+        logs.push(`File terverifikasi dan tersimpan di: ${destPath}`);
+
+        if (check.appMode === 'desktop-nsis') {
+          this.setProgress({
+            stage: 'launching',
+            percent: 100,
+            downloadedBytes: check.installerAsset.size,
+            totalBytes: check.installerAsset.size,
+            message: 'Menjalankan installer Windows & menutup aplikasi lama...',
+          });
+
+          if (options?.launcher) {
+            options.launcher(destPath, []);
+          } else {
+            const child = spawn(destPath, [], {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: false,
+            });
+            child.unref();
+          }
+
+          logs.push('Installer WA-Gemini dijalankan. Aplikasi akan menutup otomatis untuk upgrade.');
+          this.setProgress({
+            stage: 'done',
+            percent: 100,
+            downloadedBytes: check.installerAsset.size,
+            totalBytes: check.installerAsset.size,
+            message: 'Installer dijalankan! Aplikasi akan restart otomatis setelah selesai.',
+          });
+
+          if (!options?.skipExit) {
+            setTimeout(() => {
+              process.exit(42);
+            }, 1200);
+          }
+
+          return {
+            ok: true,
+            mode: 'desktop-nsis',
+            fromVersion: check.packageVersion,
+            toVersion: check.latestVersion || null,
+            fromCommit: check.localCommit,
+            toCommit: null,
+            backupPath,
+            installerPath: destPath,
+            launchingInstaller: true,
+            logs,
+            needsRestart: true,
+          };
+        }
+
+        // desktop-portable: highlight downloaded .exe in Explorer
+        if (options?.launcher) {
+          options.launcher('explorer.exe', [`/select,${destPath}`]);
+        } else if (process.platform === 'win32') {
+          try {
+            const explorer = spawn('explorer.exe', [`/select,${destPath}`], {
+              detached: true,
+              stdio: 'ignore',
+            });
+            explorer.unref();
+          } catch {
+            // Non-fatal if Explorer fails to open
+          }
+        }
+
+        logs.push(
+          `Versi Portable terbaru (${check.installerAsset.name}) berhasil diunduh ke: ${destPath}`,
+        );
+        logs.push('Tutup aplikasi versi lama ini lalu jalankan file Portable yang baru.');
+        this.setProgress({
+          stage: 'done',
+          percent: 100,
+          downloadedBytes: check.installerAsset.size,
+          totalBytes: check.installerAsset.size,
+          message: `Berhasil diunduh ke ${destPath}`,
+        });
+
+        return {
+          ok: true,
+          mode: 'desktop-portable',
+          fromVersion: check.packageVersion,
+          toVersion: check.latestVersion || null,
+          fromCommit: check.localCommit,
+          toCommit: null,
+          backupPath,
+          installerPath: destPath,
+          launchingInstaller: false,
+          logs,
+          needsRestart: true,
+        };
+      }
+
+      // ==================== DEVELOPER GIT / SOURCE UPDATE ====================
       const settings = this.repo.getSettings();
       const branch = settings.repo_branch?.trim() || 'main';
-      const token = settings.repo_token?.trim() || '';
       const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-
       let mode: 'git' | 'tarball' = 'tarball';
+
+      this.setProgress({
+        stage: 'installing',
+        percent: 50,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: 'Menarik update & membangun ulang server/client...',
+      });
 
       if (check.hasGitRepo) {
         mode = 'git';
@@ -446,6 +999,7 @@ export class UpdaterService {
         behindBy: 0,
         changelog: [],
       };
+      this.setProgress({ stage: 'done', percent: 100, message: 'Update selesai!' });
 
       return {
         ok: true,
@@ -456,6 +1010,12 @@ export class UpdaterService {
         logs,
         needsRestart: true,
       };
+    } catch (err) {
+      this.setProgress({
+        stage: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menerapkan update',
+      });
+      throw err;
     } finally {
       this.isUpdating = false;
     }

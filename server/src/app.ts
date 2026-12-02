@@ -71,6 +71,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   whatsapp.attachSocketServer(io);
   orchestrator.attachSocketServer(io);
+  updater.attachSocketServer(io);
 
   app.use(cors());
   app.use(express.json({ limit: '5mb' }));

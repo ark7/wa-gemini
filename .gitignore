@@ -11,3 +11,4 @@ dist-installer/
 desktop/dist/
 config/google-oauth-client.json
 client_secret_*.json
+config/updater-token.json

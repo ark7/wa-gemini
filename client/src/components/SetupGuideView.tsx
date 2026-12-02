@@ -10,6 +10,7 @@ import {
   Copy,
   DatabaseBackup,
   Download,
+  ExternalLink,
   FolderPlus,
   FolderSync,
   GitBranch,
@@ -30,6 +31,7 @@ import type {
   DashboardSummary,
   GDriveStatus,
   MaskedSettings,
+  UpdaterProgress,
   UpdaterStatus,
   WhatsAppStatus,
 } from '../types';
@@ -106,6 +108,7 @@ export function SetupGuideView({
   const [repoToken, setRepoToken] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdaterProgress | null>(null);
   const [updateLogs, setUpdateLogs] = useState<string[]>([]);
   const [updateError, setUpdateError] = useState<string | null>(null);
 
@@ -122,6 +125,7 @@ export function SetupGuideView({
       }
 
       setUpdaterStatus(upd);
+      setUpdateProgress(upd.progress || null);
       setRepoUrl(upd.repoConfig.repo_url || 'https://github.com/ark7/wa-gemini');
       setRepoBranch(upd.repoConfig.repo_branch || 'main');
       onUpdateStatusChanged?.(Boolean(upd.lastCheck?.hasUpdate));
@@ -157,9 +161,11 @@ export function SetupGuideView({
     };
 
     socket.on('gdrive:updated', onDriveUpdated);
+    socket.on('updater:progress', setUpdateProgress);
     window.addEventListener('focus', onFocus);
     return () => {
       socket.off('gdrive:updated', onDriveUpdated);
+      socket.off('updater:progress', setUpdateProgress);
       window.removeEventListener('focus', onFocus);
     };
   }, []);
@@ -320,12 +326,20 @@ export function SetupGuideView({
   const handleApplyUpdate = async () => {
     setApplyingUpdate(true);
     setUpdateError(null);
-    setUpdateLogs(['Memulai backup & download update dari repositori...']);
+    const isDesktop =
+      updaterStatus?.local.appMode === 'desktop-nsis' ||
+      updaterStatus?.local.appMode === 'desktop-portable';
+    setUpdateLogs([
+      isDesktop
+        ? 'Membuat backup database & mengunduh installer (.exe) terbaru dari GitHub Releases...'
+        : 'Memulai backup & download update dari repositori...',
+    ]);
     try {
       const res = await api.applyRepoUpdate();
       setUpdateLogs(res.logs);
       const upd = await api.getUpdaterStatus();
       setUpdaterStatus(upd);
+      setUpdateProgress(upd.progress || null);
       onUpdateStatusChanged?.(false);
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : 'Gagal menerapkan update');
@@ -1024,17 +1038,32 @@ export function SetupGuideView({
                 <div className="flex items-center gap-2.5">
                   <GitBranch className="h-5 w-5 text-indigo-600" />
                   <div>
-                    <h3 className="font-bold text-slate-900">
-                      Cek & Download Update Repositori
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-bold text-slate-900">
+                        Cek & Download Update Aplikasi
+                      </h3>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                        {updaterStatus?.local.appMode === 'desktop-nsis'
+                          ? 'Desktop Windows Installer (.exe)'
+                          : updaterStatus?.local.appMode === 'desktop-portable'
+                            ? 'Desktop Windows Portable (.exe)'
+                            : updaterStatus?.local.appMode === 'git'
+                              ? 'Mode Developer (Git)'
+                              : 'Mode Source'}
+                      </span>
+                    </div>
                     <p className="text-xs text-slate-500">
-                      Versi lokal: <strong>v{updaterStatus?.local.packageVersion || '1.0.0'}</strong>{' '}
-                      · Commit:{' '}
-                      <code>{updaterStatus?.local.localShortCommit || 'tanpa-git'}</code>
+                      Versi lokal: <strong>v{updaterStatus?.local.packageVersion || '1.0.0'}</strong>
+                      {updaterStatus?.local.localShortCommit ? (
+                        <>
+                          {' '}
+                          · Build: <code>{updaterStatus.local.localShortCommit}</code>
+                        </>
+                      ) : null}
                     </p>
                   </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={handleCheckUpdate}
@@ -1060,15 +1089,63 @@ export function SetupGuideView({
                       ) : (
                         <Download className="h-3.5 w-3.5" />
                       )}
-                      Download & Terapkan Update
+                      {updaterStatus?.local.appMode === 'desktop-nsis'
+                        ? 'Download & Install Update (.exe)'
+                        : updaterStatus?.local.appMode === 'desktop-portable'
+                          ? 'Download Versi Portable (.exe)'
+                          : 'Download & Terapkan Update'}
                     </button>
+                  )}
+                  {lastCheck?.releaseUrl && (
+                    <a
+                      href={lastCheck.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      GitHub Releases
+                    </a>
                   )}
                 </div>
               </div>
 
+              {(applyingUpdate ||
+                (updateProgress &&
+                  ['backing_up', 'downloading', 'verifying', 'launching', 'installing'].includes(
+                    updateProgress.stage,
+                  ))) && (
+                <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs text-indigo-900">
+                  <div className="mb-1.5 flex items-center justify-between font-semibold">
+                    <span>{updateProgress?.message || 'Memproses pembaruan...'}</span>
+                    <span>
+                      {updateProgress?.totalBytes
+                        ? `${(updateProgress.downloadedBytes / (1024 * 1024)).toFixed(1)} / ${(updateProgress.totalBytes / (1024 * 1024)).toFixed(1)} MB (${updateProgress.percent}%)`
+                        : `${updateProgress?.percent || 0}%`}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-indigo-200">
+                    <div
+                      className="h-full rounded-full bg-emerald-600 transition-all duration-200"
+                      style={{ width: `${Math.max(4, updateProgress?.percent || 0)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {updateError && (
                 <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
-                  {updateError}
+                  <p>{updateError}</p>
+                  {lastCheck?.releaseUrl && (
+                    <a
+                      href={lastCheck.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-2 inline-flex items-center gap-1 font-semibold underline"
+                    >
+                      <ExternalLink className="h-3 w-3" /> Unduh Manual dari GitHub Releases
+                    </a>
+                  )}
                 </div>
               )}
 
@@ -1081,12 +1158,27 @@ export function SetupGuideView({
                   }`}
                 >
                   <p className="font-bold">
-                    {lastCheck.hasUpdate
-                      ? `Update Tersedia! (${lastCheck.behindBy} commit baru di ${lastCheck.repoOwner}/${lastCheck.repoName}:${lastCheck.branch})`
-                      : `Aplikasi Sudah Versi Terbaru (${lastCheck.remoteShortCommit || lastCheck.localShortCommit})`}
+                    {lastCheck.latestVersion
+                      ? lastCheck.hasUpdate
+                        ? `Update Tersedia: v${lastCheck.latestVersion} (Terpasang: v${lastCheck.packageVersion})`
+                        : `Aplikasi Sudah Versi Terbaru (v${lastCheck.latestVersion})`
+                      : lastCheck.hasUpdate
+                        ? `Update Tersedia! (${lastCheck.behindBy} commit baru di ${lastCheck.repoOwner}/${lastCheck.repoName}:${lastCheck.branch})`
+                        : `Aplikasi Sudah Versi Terbaru (${lastCheck.remoteShortCommit || lastCheck.localShortCommit})`}
                   </p>
+                  {lastCheck.installerAsset && (
+                    <p className="mt-1">
+                      Paket rilis: <code>{lastCheck.installerAsset.name}</code> (
+                      {(lastCheck.installerAsset.size / (1024 * 1024)).toFixed(1)} MB)
+                    </p>
+                  )}
                   {lastCheck.remoteMessage && (
-                    <p className="mt-1">Commit terbaru: {lastCheck.remoteMessage}</p>
+                    <p className="mt-1">Rilis / Commit: {lastCheck.remoteMessage}</p>
+                  )}
+                  {lastCheck.releaseNotes && (
+                    <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-white/70 p-2.5 text-[11px] text-slate-700">
+                      {lastCheck.releaseNotes}
+                    </pre>
                   )}
                   {lastCheck.changelog.length > 0 && (
                     <ul className="mt-2 list-disc space-y-1 pl-4">

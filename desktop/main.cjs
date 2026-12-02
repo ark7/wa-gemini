@@ -106,6 +106,10 @@ function startBackendServer() {
     WA_GEMINI_DATA_DIR: dataDir,
     WA_GEMINI_STATIC_DIR: staticDir,
     WA_GEMINI_OAUTH_JSON_PATH: path.join(bundleDir, 'config', 'google-oauth-client.json'),
+    WA_GEMINI_APP_MODE: 'desktop',
+    WA_GEMINI_DESKTOP_VARIANT: process.env.PORTABLE_EXECUTABLE_DIR ? 'portable' : 'nsis',
+    WA_GEMINI_PORTABLE_DIR: process.env.PORTABLE_EXECUTABLE_DIR || '',
+    WA_GEMINI_UPDATER_TOKEN_PATH: path.join(bundleDir, 'config', 'updater-token.json'),
     HOST,
     PORT: String(PORT),
   };
@@ -124,6 +128,19 @@ function startBackendServer() {
     logStream?.write(
       `[${new Date().toISOString()}] Server exited (code=${code}, signal=${signal})\n`,
     );
+    if (code === 42 && !isQuitting) {
+      logStream?.write('[Update] Server requested app quit to run Windows installer.\n');
+      isQuitting = true;
+      if (tray) {
+        try {
+          tray.destroy();
+        } catch {
+          // ignore
+        }
+        tray = null;
+      }
+      app.quit();
+    }
   });
 }
 
