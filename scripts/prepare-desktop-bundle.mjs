@@ -146,8 +146,12 @@ async function main() {
     }
 
     const isolatedModules = path.join(npmIsolateTmp, 'node_modules');
-    if (fs.existsSync(path.join(isolatedModules, 'wa-gemini'))) {
-      throw new Error('Unexpected self-reference node_modules/wa-gemini detected in isolated install.');
+    const spuriousWaGemini = path.join(isolatedModules, 'wa-gemini');
+    if (fs.existsSync(spuriousWaGemini)) {
+      const st = fs.lstatSync(spuriousWaGemini);
+      console.warn(
+        `[desktop-bundle] Ignoring spurious isolated node_modules/wa-gemini (isSymlink=${st.isSymbolicLink()}, isDir=${st.isDirectory()})`,
+      );
     }
 
     console.log(`[desktop-bundle] Assembling ${BUNDLE_DIR}...`);
@@ -165,6 +169,9 @@ async function main() {
     copyRealTree(isolatedModules, path.join(serverDest, 'node_modules'), {
       skipNames: new Set(['wa-gemini', 'wa-gemini-server', '.bin']),
     });
+    if (fs.existsSync(path.join(serverDest, 'node_modules', 'wa-gemini'))) {
+      throw new Error('Failed to exclude node_modules/wa-gemini from assembled bundle.');
+    }
 
     // 3. Client dist & app assets
     copyRealTree(path.join(ROOT, 'client', 'dist'), path.join(BUNDLE_DIR, 'client', 'dist'));
