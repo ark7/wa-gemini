@@ -1,0 +1,68 @@
+{
+  "name": "wa-gemini-desktop",
+  "version": "1.2.0",
+  "private": true,
+  "description": "WA-Gemini Desktop App (WhatsApp AI Sales & Supervisor)",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis portable --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^36.2.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.wagemini.desktop",
+    "productName": "WA-Gemini",
+    "copyright": "Copyright © 2026 WA-Gemini",
+    "directories": {
+      "output": "dist",
+      "buildResources": "../installer/windows"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist-installer/desktop-bundle",
+        "to": "app-bundle"
+      }
+    ],
+    "asar": true,
+    "compression": "normal",
+    "win": {
+      "icon": "../installer/windows/wa-gemini.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WA-Gemini",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "WA-Gemini-Setup-${version}-x64.exe"
+    },
+    "portable": {
+      "artifactName": "WA-Gemini-Portable-${version}-x64.exe"
+    }
+  }
+}

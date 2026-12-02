@@ -1005,8 +1005,8 @@ export function SetupGuideView({
                   Panduan Instalasi & Update di PC Windows (Tim Customer Service)
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Tersedia Installer 1-Klik (.exe) dengan Node.js 22 Portable & System Tray Launcher
-                  (tanpa hak Admin & tanpa jendela CMD).
+                  Tersedia Aplikasi Desktop Windows 1-Klik (<code>.exe</code>) dengan Node.js 22
+                  tertanam & System Tray (tanpa perlu install Node.js, Git, atau buka CMD).
                 </p>
               </div>
             </div>
@@ -1015,43 +1015,43 @@ export function SetupGuideView({
               <div className="space-y-3 text-xs leading-relaxed text-slate-700">
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
                   <p className="font-bold text-emerald-950">
-                    Cara 1 (Direkomendasikan) — Installer 1-Klik (.exe)
+                    Cara 1 (Direkomendasikan) — Aplikasi Desktop 1-Klik (.exe)
                   </p>
                   <ol className="mt-1.5 list-decimal space-y-1 pl-4">
                     <li>
-                      Unduh <strong><code>WA-Gemini-Setup-x64.exe</code></strong> dari GitHub
-                      Releases atau jalankan <strong><code>WA-Gemini-QuickInstall.cmd</code></strong>.
+                      Unduh <strong><code>WA-Gemini-Setup-x64.exe</code></strong> (installer) atau{' '}
+                      <strong><code>WA-Gemini-Portable-x64.exe</code></strong> (tanpa install) dari
+                      GitHub Releases, atau klik ganda{' '}
+                      <strong><code>WA-Gemini-QuickInstall.cmd</code></strong>.
                     </li>
                     <li>
                       Bila muncul layar SmartScreen, klik <strong>More info → Run anyway</strong>,
-                      lalu klik <strong>Install → Finish</strong> (tanpa perlu hak Admin/Node.js).
+                      lalu klik <strong>Next → Install → Finish</strong> (tanpa hak Admin).
                     </li>
                     <li>
-                      Klik ikon <strong>WA-Gemini</strong> di Desktop: browser terbuka otomatis ke{' '}
-                      <code>http://localhost:3001</code> dengan ikon aktif di{' '}
+                      Klik ikon <strong>WA-Gemini</strong> di Desktop: jendela aplikasi langsung
+                      terbuka. Bila ditutup ke <code>X</code>, WA-Gemini tetap berjalan aman di{' '}
                       <strong>Windows System Tray</strong>.
                     </li>
                     <li>
-                      Chat & sesi WhatsApp disimpan terpisah di{' '}
-                      <code>%LOCALAPPDATA%\WA-Gemini\data</code> sehingga aman saat upgrade versi.
+                      Database chat & sesi WhatsApp disimpan terpisah di{' '}
+                      <code>%APPDATA%\WA-Gemini\data</code> sehingga tetap aman saat upgrade versi.
                     </li>
                   </ol>
                 </div>
 
                 <div className="rounded-xl bg-slate-50 p-4">
                   <p className="font-bold text-slate-900">
-                    Cara 2 — Portable ZIP atau Mode Developer Manual
+                    Cara 2 — Mode Manual / Developer (Git Clone)
                   </p>
                   <ol className="mt-1.5 list-decimal space-y-1 pl-4">
                     <li>
-                      <strong>Portable ZIP:</strong> ekstrak{' '}
-                      <code>WA-Gemini-Portable-win-x64.zip</code> lalu klik ganda{' '}
-                      <code>Launch-WA-Gemini.vbs</code> (atau <code>Buat-Shortcut-Desktop.vbs</code>
-                      ).
+                      Install <strong>Node.js 22 LTS</strong> lalu jalankan{' '}
+                      <code>install-windows.bat</code> (1 kali di awal).
                     </li>
                     <li>
-                      <strong>Mode Manual:</strong> install Node.js 22 LTS, klik ganda{' '}
-                      <code>install-windows.bat</code> lalu <code>start-windows.bat</code>.
+                      Setiap mulai kerja, klik ganda <code>start-windows.bat</code> untuk membuka{' '}
+                      <code>http://localhost:3001</code>.
                     </li>
                   </ol>
                 </div>
@@ -1059,27 +1059,27 @@ export function SetupGuideView({
                 <div className="rounded-xl bg-slate-50 p-4">
                   <p className="font-bold text-slate-900">9Router AI Gateway (Opsional)</p>
                   <p className="mt-1">
-                    Klik kanan ikon <strong>WA-Gemini di System Tray → Cek / Jalankan 9Router</strong>
-                    , atau arahkan Base URL di menu <strong>Pengaturan AI</strong> ke PC server kantor
-                    (<code>http://IP-SERVER:20128/v1</code>).
+                    Jika menggunakan 9Router di PC server kantor, cukup arahkan Base URL di menu{' '}
+                    <strong>Pengaturan AI</strong> ke <code>http://IP-SERVER:20128/v1</code>; tim CS
+                    tidak perlu menjalankan server AI di laptop masing-masing.
                   </p>
                 </div>
               </div>
 
               <div className="space-y-3">
                 <CopySnippet
-                  label="1. Unduh Installer 1-Klik Terbaru (PowerShell Windows)"
+                  label="1. Unduh Installer Desktop Terbaru (PowerShell Windows)"
                   code={
                     '$rel = Invoke-RestMethod "https://api.github.com/repos/ark7/wa-gemini/releases/latest"\n$exe = $rel.assets | Where-Object { $_.name -like "WA-Gemini-Setup-*.exe" } | Select-Object -First 1\nInvoke-WebRequest $exe.browser_download_url -OutFile "$env:TEMP\\WA-Gemini-Setup.exe"\nStart-Process "$env:TEMP\\WA-Gemini-Setup.exe"'
                   }
                 />
                 <CopySnippet
-                  label="2. Lokasi Data Chat, Sesi WA & Log Windows (Terpisah dari Program)"
-                  code="%LOCALAPPDATA%\WA-Gemini\data"
+                  label="2. Lokasi Data Chat, Sesi WA & Log Desktop (Aman Saat Upgrade)"
+                  code="%APPDATA%\WA-Gemini\data"
                 />
                 <CopySnippet
-                  label="3. Build Paket Portable Windows x64 dari Mesin Lokal"
-                  code={'npm run package:win-portable'}
+                  label="3. Siapkan Bundle Desktop Windows (Lokal)"
+                  code={'npm run prepare:desktop-bundle'}
                 />
               </div>
             </div>

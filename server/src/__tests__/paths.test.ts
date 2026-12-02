@@ -70,9 +70,40 @@ describe('Windows Installed Mode Paths & Installer Assets', () => {
       'installer/windows/Buat-Shortcut-Desktop.vbs',
       'installer/windows/WA-Gemini-QuickInstall.cmd',
       'scripts/build-windows-bundle.mjs',
+      'scripts/prepare-desktop-bundle.mjs',
+      'desktop/package.json',
+      'desktop/main.cjs',
+      'desktop/preload.cjs',
+      'client/src/data/userGuides.ts',
+      'client/src/components/UserGuideDrawer.tsx',
       '.github/workflows/build-windows-installer.yml',
     ]) {
       expect(fs.existsSync(path.join(PROJECT_ROOT, rel))).toBe(true);
+    }
+
+    const desktopPkg = JSON.parse(
+      fs.readFileSync(path.join(PROJECT_ROOT, 'desktop', 'package.json'), 'utf8'),
+    ) as { build?: { win?: { target?: Array<{ target: string }> } } };
+    const targets = (desktopPkg.build?.win?.target || []).map((t) => t.target);
+    expect(targets).toContain('nsis');
+    expect(targets).toContain('portable');
+
+    const guidesSrc = fs.readFileSync(
+      path.join(PROJECT_ROOT, 'client', 'src', 'data', 'userGuides.ts'),
+      'utf8',
+    );
+    for (const tabKey of [
+      'dashboard:',
+      'inbox:',
+      'trainer:',
+      'leads:',
+      'contacts:',
+      'knowledge:',
+      'whatsapp:',
+      'settings:',
+      'guide:',
+    ]) {
+      expect(guidesSrc).toContain(tabKey);
     }
   });
 });

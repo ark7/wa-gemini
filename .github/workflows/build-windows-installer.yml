@@ -1,4 +1,4 @@
-name: Build Windows Installer (.exe + Portable ZIP)
+name: Build Windows Desktop Installer (.exe)
 
 on:
   push:
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 jobs:
-  build-windows-installer:
+  build-windows-desktop:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -26,11 +26,12 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install dependencies
+      - name: Install dependencies (root, server, client, desktop)
         run: |
           npm install
           npm --prefix server install
           npm --prefix client install
+          npm --prefix desktop install --no-audit --no-fund
 
       - name: Run tests & production build
         run: |
@@ -51,47 +52,49 @@ jobs:
           }
           echo "version=$raw" >> $env:GITHUB_OUTPUT
 
-      - name: Build Windows Portable Bundle & ZIP
-        run: node scripts/build-windows-bundle.mjs --zip
+      - name: Prepare isolated desktop backend bundle
+        run: node scripts/prepare-desktop-bundle.mjs
 
-      - name: Ensure Inno Setup 6 is installed
+      - name: Verify desktop bundle integrity (zero symlinks / self-loop)
         shell: pwsh
         run: |
-          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
-          if (-not $iscc) {
-            $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-            if (Test-Path $defaultPath) {
-              echo "${env:ProgramFiles(x86)}\Inno Setup 6" >> $env:GITHUB_PATH
-            } else {
-              choco install innosetup -y --no-progress
-              echo "${env:ProgramFiles(x86)}\Inno Setup 6" >> $env:GITHUB_PATH
-            }
+          if (Test-Path "dist-installer/desktop-bundle/server/node_modules/wa-gemini") {
+            throw "Detected unwanted node_modules/wa-gemini self-reference!"
+          }
+          if (-not (Test-Path "dist-installer/desktop-bundle/runtime/node.exe")) {
+            throw "Missing runtime/node.exe in desktop bundle!"
+          }
+          if (-not (Test-Path "dist-installer/desktop-bundle/server/dist/index.js")) {
+            throw "Missing server/dist/index.js in desktop bundle!"
           }
 
-      - name: Compile Inno Setup Installer (.exe)
-        run: iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" installer/windows/wa-gemini.iss
+      - name: Build Windows NSIS Setup & Portable .exe (electron-builder)
+        working-directory: desktop
+        run: npx electron-builder --win nsis portable --x64 --publish never "-c.extraMetadata.version=${{ steps.ver.outputs.version }}"
 
-      - name: Verify generated .exe and .zip outputs
+      - name: Verify generated .exe installers
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Path dist-installer -Filter "WA-Gemini-Setup-*.exe" | Select-Object -First 1
-          if (-not $exe) { throw "Installer .exe was not generated in dist-installer/" }
-          Write-Host "Generated EXE: $($exe.Name) ($([Math]::Round($exe.Length / 1MB, 1)) MB)"
-          Get-ChildItem -Path dist-installer -File | Select-Object Name, Length
+          $setup = Get-ChildItem -Path desktop/dist -Filter "WA-Gemini-Setup-*.exe" | Select-Object -First 1
+          $portable = Get-ChildItem -Path desktop/dist -Filter "WA-Gemini-Portable-*.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Missing desktop/dist/WA-Gemini-Setup-*.exe" }
+          if (-not $portable) { throw "Missing desktop/dist/WA-Gemini-Portable-*.exe" }
+          Write-Host "Setup EXE:    $($setup.Name) ($([Math]::Round($setup.Length / 1MB, 1)) MB)"
+          Write-Host "Portable EXE: $($portable.Name) ($([Math]::Round($portable.Length / 1MB, 1)) MB)"
 
       - name: Upload Installer Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: wa-gemini-windows-x64-${{ steps.ver.outputs.version }}
           path: |
-            dist-installer/WA-Gemini-Setup-*.exe
-            dist-installer/WA-Gemini-Portable-*.zip
+            desktop/dist/WA-Gemini-Setup-*.exe
+            desktop/dist/WA-Gemini-Portable-*.exe
 
       - name: Publish GitHub Release (on tag push)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist-installer/WA-Gemini-Setup-*.exe
-            dist-installer/WA-Gemini-Portable-*.zip
+            desktop/dist/WA-Gemini-Setup-*.exe
+            desktop/dist/WA-Gemini-Portable-*.exe
           generate_release_notes: true

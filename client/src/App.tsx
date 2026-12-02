@@ -12,6 +12,7 @@ import { KnowledgeView } from './components/KnowledgeView';
 import { WhatsAppConnectView } from './components/WhatsAppConnectView';
 import { SettingsView } from './components/SettingsView';
 import { SetupGuideView } from './components/SetupGuideView';
+import { UserGuideDrawer } from './components/UserGuideDrawer';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
@@ -26,6 +27,22 @@ export function App() {
   const [settings, setSettings] = useState<MaskedSettings | null>(null);
   const [hasAppUpdate, setHasAppUpdate] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [guideOpen, setGuideOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('wa_gemini_guide_open') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleSetGuideOpen = (next: boolean) => {
+    setGuideOpen(next);
+    try {
+      localStorage.setItem('wa_gemini_guide_open', next ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const refreshGlobal = useCallback(async () => {
     try {
@@ -149,6 +166,13 @@ export function App() {
           />
         )}
       </main>
+
+      <UserGuideDrawer
+        activeTab={activeTab}
+        open={guideOpen}
+        onToggle={() => handleSetGuideOpen(!guideOpen)}
+        onClose={() => handleSetGuideOpen(false)}
+      />
     </div>
   );
 }

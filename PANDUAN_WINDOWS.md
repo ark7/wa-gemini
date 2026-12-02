@@ -1,47 +1,40 @@
 # Panduan Instalasi, Google Drive Workspace & Update WA-Gemini di Windows (Tim Customer Service)
 
-Aplikasi **WA-Gemini** tersedia dalam **Installer Windows 1-Klik (`.exe`)** yang sudah membawa **Node.js 22 LTS Portable** dan **System Tray Launcher** sehingga tim Customer Service tidak perlu menginstall Node.js, Git, atau membuka jendela CMD hitam.
+Aplikasi **WA-Gemini** kini tersedia sebagai **Aplikasi Desktop Windows Native (`.exe`)** berbasis Electron dengan **Node.js 22 LTS Portable** dan **Windows System Tray** di dalamnya — sehingga tim Customer Service cukup klik ganda 1 file installer tanpa perlu install Node.js, Git, atau membuka browser/CMD manual.
 
 ---
 
-## Cara 1 (Direkomendasikan): Installer 1-Klik (`WA-Gemini-Setup-x64.exe`)
+## Cara 1 (Paling Mudah & Direkomendasikan): Aplikasi Desktop `.exe`
 
 Cocok untuk seluruh PC/laptop tim Customer Service (Windows 10/11 64-bit, **tanpa hak Administrator**).
 
-1. **Unduh Installer**:
-   - Download file **`WA-Gemini-Setup-<versi>-x64.exe`** (atau **`WA-Gemini-Portable-<versi>-win-x64.zip`**) dari halaman GitHub Releases:
-     `https://github.com/ark7/wa-gemini/releases`
-   - *Alternatif praktis*: kirim file kecil **`installer/windows/WA-Gemini-QuickInstall.cmd`** ke PC CS; saat diklik ganda, script ini otomatis mengunduh dan menjalankan installer `.exe` terbaru.
-2. **Jalankan Wizard Instalasi**:
+1. **Unduh Installer dari GitHub Releases**:
+   - Buka https://github.com/ark7/wa-gemini/releases lalu unduh salah satu:
+     - **`WA-Gemini-Setup-<versi>-x64.exe`** — Installer wizard klasik (*Next → Install → Finish*, otomatis buat shortcut Desktop & Start Menu).
+     - **`WA-Gemini-Portable-<versi>-x64.exe`** — Aplikasi 1 file portable (tinggal klik ganda langsung terbuka tanpa install).
+   - *Alternatif*: jalankan file kecil **`installer/windows/WA-Gemini-QuickInstall.cmd`** agar otomatis mengunduh & menjalankan installer `.exe` terbaru.
+2. **Jalankan Instalasi**:
    - Klik ganda `WA-Gemini-Setup-<versi>-x64.exe`.
    - *(Jika muncul layar biru Windows SmartScreen "Windows protected your PC")*: klik **More info** → **Run anyway**.
-   - Klik **Install** → **Finish** (terpasang per-user di `%LOCALAPPDATA%\Programs\WA-Gemini`).
-3. **Pemakaian Harian via System Tray**:
-   - Klik ganda ikon **WA-Gemini** di Desktop.
-   - Browser otomatis membuka **`http://localhost:3001`** dan ikon **WA-Gemini** muncul di pojok kanan bawah (**Windows System Tray / Area Notifikasi**).
+   - Klik **Next → Install → Finish** (terpasang per-user di `%LOCALAPPDATA%\Programs\WA-Gemini`).
+3. **Pemakaian Harian (Aplikasi Desktop + System Tray)**:
+   - Buka ikon **WA-Gemini** dari Desktop: jendela aplikasi langsung terbuka dengan fitur **Panduan** kontekstual di sebelah kanan tiap menu.
+   - Jika jendela ditutup (`X`), WA-Gemini otomatis mengecil ke **Windows System Tray** (pojok kanan bawah) agar koneksi WhatsApp & Auto-AI tetap aktif di background.
    - Klik kanan ikon di System Tray untuk:
-     - **Buka WA-Gemini (Browser)**
-     - **Cek / Jalankan 9Router (AI Gateway)** *(otomatis membantu install & jalankan 9Router bila diperlukan)*
+     - **Buka Jendela WA-Gemini**
+     - **Buka di Browser (`http://localhost:3001`)**
      - **Restart Server WA-Gemini**
-     - **Buka Folder Data & Log** (`%LOCALAPPDATA%\WA-Gemini\data`)
+     - **Buka Folder Data & Log** (`%APPDATA%\WA-Gemini\data`)
      - **Keluar (Matikan WA-Gemini)**
 4. **Upgrade Versi Aman (Data Tidak Hilang)**:
-   - Seluruh riwayat chat (`wa-gemini.db`), sesi login WhatsApp (`wa-auth/`), dan log tersimpan terpisah di `%LOCALAPPDATA%\WA-Gemini\data`.
-   - Menjalankan installer versi baru otomatis menghentikan proses lama, memperbarui aplikasi, dan mempertahankan seluruh data chat & sesi WA Anda.
+   - Seluruh database chat (`wa-gemini.db`), sesi login WhatsApp (`wa-auth/`), dan log tersimpan aman di `%APPDATA%\WA-Gemini\data`.
+   - Saat install versi baru, seluruh riwayat chat & sesi WhatsApp Anda tetap utuh.
 
 ---
 
-## Cara 2 (Mode Portable ZIP)
+## Cara 2 (Mode Manual / Developer via CMD)
 
-Jika tidak memakai `.exe`:
-1. Ekstrak `WA-Gemini-Portable-<versi>-win-x64.zip` ke folder mana saja (mis. `D:\WA-Gemini`).
-2. Klik ganda **`Buat-Shortcut-Desktop.vbs`** untuk menaruh ikon di Desktop, atau klik ganda **`Launch-WA-Gemini.vbs`** langsung.
-
----
-
-## Cara 3 (Mode Manual / Developer via CMD)
-
-Jika meng-clone kode sumber GitHub langsung:
+Jika menjalankan langsung dari source code GitHub (`git clone`):
 1. Install **Node.js 22 LTS** dari https://nodejs.org/ (`node -v`).
 2. *(Opsional untuk provider 9Router)*: jalankan `npm install -g 9router` lalu `9router` (atau arahkan Base URL di menu **Pengaturan AI** ke `http://IP-PC-SERVER:20128/v1`).
 3. Klik ganda **`install-windows.bat`** (1 kali di awal).
@@ -64,5 +57,5 @@ Koneksi berjalan langsung via Google Drive API dari menu **`Setup & Update` → 
 
 ## Cek & Download Update Aplikasi
 
-- **Untuk pengguna Installer `.exe`**: jalankan installer versi terbaru atau **`WA-Gemini-QuickInstall.cmd`**.
+- **Untuk pengguna Aplikasi Desktop `.exe`**: download & jalankan `WA-Gemini-Setup-<versi-baru>-x64.exe` (atau **`WA-Gemini-QuickInstall.cmd`**).
 - **Untuk pengguna clone GitHub / mode manual**: buka menu **`Setup & Update` → `Cek Update Repo`** (mendukung PAT untuk repo Private) atau klik ganda **`update-windows.bat`**. Database lokal otomatis di-backup sebelum update diterapkan.
