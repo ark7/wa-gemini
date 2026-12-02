@@ -6,9 +6,11 @@ import {
   File,
   FileText,
   Film,
-  FolderOpen,
   GraduationCap,
+  HardDrive,
+  Laptop,
   MessageSquare,
+  Paperclip,
   Search,
   Sparkles,
   User,
@@ -31,6 +33,7 @@ import type {
 import { DirectiveComposer } from './DirectiveComposer';
 import { DriveMediaPanel } from './DriveMediaPanel';
 import { LeadInspector } from './LeadInspector';
+import { LocalMediaPanel } from './LocalMediaPanel';
 import { SamplePickerModal } from './SamplePickerModal';
 
 interface InboxViewProps {
@@ -78,6 +81,22 @@ export function InboxView({
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [showSamplePicker, setShowSamplePicker] = useState(false);
   const [rightPanelTab, setRightPanelTab] = useState<'inspector' | 'media'>('inspector');
+  const [mediaSource, setMediaSource] = useState<'local' | 'drive'>(() => {
+    try {
+      const saved = window.localStorage.getItem('wa_gemini_media_source');
+      return saved === 'drive' ? 'drive' : 'local';
+    } catch {
+      return 'local';
+    }
+  });
+  const handleChangeMediaSource = (next: 'local' | 'drive') => {
+    setMediaSource(next);
+    try {
+      window.localStorage.setItem('wa_gemini_media_source', next);
+    } catch {
+      // ignore storage quota errors
+    }
+  };
   const [savedContact, setSavedContact] = useState<SavedContact | null>(null);
   const [showContactModal, setShowContactModal] = useState(false);
   const [contactFullName, setContactFullName] = useState('');
@@ -468,8 +487,8 @@ export function InboxView({
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  Media Drive
+                  <Paperclip className="h-3.5 w-3.5" />
+                  Lampiran
                 </button>
 
                 {activeConv.is_unanswered === 1 && (
@@ -533,10 +552,14 @@ export function InboxView({
 
                       {msg.media_type && (
                         <div className="mb-1.5 overflow-hidden rounded-xl border border-black/10 bg-black/15">
-                          {msg.media_type === 'image' && msg.media_drive_id ? (
+                          {msg.media_type === 'image' && (msg.media_drive_id || msg.media_local_path) ? (
                             <img
-                              src={`/api/gdrive/files/${encodeURIComponent(msg.media_drive_id)}/preview`}
-                              alt={msg.media_name || 'Gambar Drive'}
+                              src={
+                                msg.media_drive_id
+                                  ? `/api/gdrive/files/${encodeURIComponent(msg.media_drive_id)}/preview`
+                                  : `/api/local-files/preview?path=${encodeURIComponent(msg.media_local_path!)}`
+                              }
+                              alt={msg.media_name || 'Lampiran Gambar'}
                               loading="lazy"
                               className="max-h-52 w-full bg-slate-900/20 object-cover"
                             />
@@ -593,6 +616,10 @@ export function InboxView({
               pendingDraft={pendingDraft}
               onGenerateDirective={handleGenerateDirective}
               onSend={handleSend}
+              onOpenAttachment={() =>
+                setRightPanelTab((prev) => (prev === 'media' ? 'inspector' : 'media'))
+              }
+              attachmentOpen={rightPanelTab === 'media'}
             />
           </div>
 
@@ -618,8 +645,8 @@ export function InboxView({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <FolderOpen className="h-3.5 w-3.5" />
-                Media Drive
+                <Paperclip className="h-3.5 w-3.5" />
+                Lampiran
               </button>
             </div>
 
@@ -633,13 +660,51 @@ export function InboxView({
                 onUpdateMode={handleUpdateModeMeta}
               />
             ) : (
-              <DriveMediaPanel
-                selectedJid={activeConv.jid}
-                onOpenSetup={onOpenSetup}
-                onMediaSent={() => {
-                  void Promise.all([loadDetail(activeConv.jid), loadList()]);
-                }}
-              />
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-100/70 p-1.5 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => handleChangeMediaSource('local')}
+                    className={`inline-flex items-center justify-center gap-1 rounded-md py-1 transition ${
+                      mediaSource === 'local'
+                        ? 'bg-white text-emerald-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Laptop className="h-3 w-3" />
+                    Perangkat Lokal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeMediaSource('drive')}
+                    className={`inline-flex items-center justify-center gap-1 rounded-md py-1 transition ${
+                      mediaSource === 'drive'
+                        ? 'bg-white text-emerald-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <HardDrive className="h-3 w-3" />
+                    Google Drive
+                  </button>
+                </div>
+
+                {mediaSource === 'local' ? (
+                  <LocalMediaPanel
+                    selectedJid={activeConv.jid}
+                    onMediaSent={() => {
+                      void Promise.all([loadDetail(activeConv.jid), loadList()]);
+                    }}
+                  />
+                ) : (
+                  <DriveMediaPanel
+                    selectedJid={activeConv.jid}
+                    onOpenSetup={onOpenSetup}
+                    onMediaSent={() => {
+                      void Promise.all([loadDetail(activeConv.jid), loadList()]);
+                    }}
+                  />
+                )}
+              </div>
             )}
           </div>
         </>

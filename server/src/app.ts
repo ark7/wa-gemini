@@ -15,6 +15,7 @@ import { TrainerService } from './services/trainer.js';
 import { WhatsAppService } from './services/whatsapp.js';
 import { OrchestratorService } from './services/orchestrator.js';
 import { GoogleDriveService } from './services/gdrive.js';
+import { LocalFilesService } from './services/localFiles.js';
 import { WorkspaceSyncService } from './services/workspaceSync.js';
 import { UpdaterService } from './services/updater.js';
 import { createWhatsappRouter } from './routes/whatsapp.js';
@@ -26,6 +27,7 @@ import { createTrainingRouter } from './routes/training.js';
 import { createDashboardRouter } from './routes/dashboard.js';
 import { createSettingsRouter } from './routes/settings.js';
 import { createGDriveRouter } from './routes/gdrive.js';
+import { createLocalFilesRouter } from './routes/localFiles.js';
 import { createUpdaterRouter } from './routes/updater.js';
 
 export interface CreateAppOptions {
@@ -43,7 +45,8 @@ export function createApp(options: CreateAppOptions = {}) {
   const trainer = new TrainerService(repo, llm, rag);
   const whatsapp = new WhatsAppService(repo, options.authDir);
   const gdrive = new GoogleDriveService(repo);
-  const orchestrator = new OrchestratorService(repo, llm, rag, trainer, whatsapp, gdrive);
+  const localFiles = new LocalFilesService(repo);
+  const orchestrator = new OrchestratorService(repo, llm, rag, trainer, whatsapp, gdrive, localFiles);
   const workspaceSync = new WorkspaceSyncService(repo, gdrive, rag);
   const updater = new UpdaterService(repo, options.projectRoot);
 
@@ -84,7 +87,8 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use('/api', createTrainingRouter(repo, trainer));
   app.use('/api/dashboard', createDashboardRouter(repo));
   app.use('/api/settings', createSettingsRouter(repo, llm));
-  app.use('/api/gdrive', createGDriveRouter(repo, gdrive, workspaceSync));
+  app.use('/api/gdrive', createGDriveRouter(repo, gdrive, workspaceSync, io));
+  app.use('/api/local-files', createLocalFilesRouter(localFiles));
   app.use('/api/updater', createUpdaterRouter(repo, updater));
 
   // Serve client production build if available
@@ -116,6 +120,7 @@ export function createApp(options: CreateAppOptions = {}) {
     whatsapp,
     orchestrator,
     gdrive,
+    localFiles,
     workspaceSync,
     updater,
   };

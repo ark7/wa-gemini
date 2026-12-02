@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AppRepository } from '../db/repositories.js';
 import type { MediaType } from '../types.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export type BrowseMediaFilter = 'all' | MediaType;
 
@@ -71,6 +76,35 @@ export function parseServiceAccountJson(raw: string): ServiceAccountCredentials 
   };
 }
 
+export function parseGoogleOAuthClientJson(raw: string): {
+  clientId: string;
+  clientSecret: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('File JSON OAuth Client kosong.');
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    throw new Error('Format file JSON OAuth Google tidak valid.');
+  }
+
+  const section =
+    (parsed.installed as Record<string, unknown> | undefined) ||
+    (parsed.web as Record<string, unknown> | undefined) ||
+    parsed;
+  const clientId = String(section?.client_id || '').trim();
+  const clientSecret = String(section?.client_secret || '').trim();
+  if (!clientId) {
+    throw new Error(
+      'File JSON wajib mengandung "client_id" (unduh dari Google Cloud Console > Credentials > OAuth Client ID).',
+    );
+  }
+  return { clientId, clientSecret };
+}
+
 export function createServiceAccountJwt(
   sa: ServiceAccountCredentials,
   nowSec = Math.floor(Date.now() / 1000),
@@ -95,6 +129,10 @@ export function createServiceAccountJwt(
 
 export class GoogleDriveService {
   private cachedToken: { token: string; expiresAt: number } | null = null;
+  private readonly pendingOAuthStates = new Map<
+    string,
+    { codeVerifier: string; redirectUri: string; expiresAt: number }
+  >();
 
   constructor(private readonly repo: AppRepository) {}
 
@@ -102,41 +140,214 @@ export class GoogleDriveService {
     this.cachedToken = null;
   }
 
-  getOAuthConsentUrl(redirectUri: string): string {
-    const settings = this.repo.getSettings();
-    const clientId = settings.gdrive_oauth_client_id?.trim();
-    if (!clientId) {
-      throw new Error('OAuth Client ID belum diisi.');
+  private resolveBundledOAuthClient(): { clientId: string; clientSecret: string } | null {
+    const rawEnvJson = process.env.GOOGLE_OAUTH_CLIENT_JSON?.trim();
+    if (rawEnvJson) {
+      try {
+        return parseGoogleOAuthClientJson(rawEnvJson);
+      } catch {
+        return null;
+      }
     }
+
+    const envClientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
+    if (envClientId) {
+      return {
+        clientId: envClientId,
+        clientSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() || '',
+      };
+    }
+
+    if (process.env.WA_GEMINI_OAUTH_JSON_PATH !== undefined) {
+      const explicitPath = process.env.WA_GEMINI_OAUTH_JSON_PATH.trim();
+      if (!explicitPath || !fs.existsSync(explicitPath)) {
+        return null;
+      }
+      try {
+        return parseGoogleOAuthClientJson(fs.readFileSync(explicitPath, 'utf8'));
+      } catch {
+        return null;
+      }
+    }
+
+    const candidates = [
+      path.resolve(__dirname, '..', '..', '..', 'config', 'google-oauth-client.json'),
+      path.resolve(process.cwd(), '..', 'config', 'google-oauth-client.json'),
+      path.resolve(process.cwd(), 'config', 'google-oauth-client.json'),
+    ];
+    for (const candidate of candidates) {
+      if (!fs.existsSync(candidate)) continue;
+      try {
+        return parseGoogleOAuthClientJson(fs.readFileSync(candidate, 'utf8'));
+      } catch {
+        // Ignore malformed bundled file and keep checking fallbacks
+      }
+    }
+    return null;
+  }
+
+  private resolveOAuthClientConfig(): {
+    clientId: string;
+    clientSecret: string;
+    source: 'custom' | 'bundled' | 'none';
+    bundled: boolean;
+  } {
+    const bundledCreds = this.resolveBundledOAuthClient();
+    const bundled = Boolean(bundledCreds?.clientId);
+    const settings = this.repo.getSettings();
+    const customClientId = settings.gdrive_oauth_client_id?.trim() || '';
+    const customClientSecret = settings.gdrive_oauth_client_secret?.trim() || '';
+
+    if (customClientId) {
+      return {
+        clientId: customClientId,
+        clientSecret: customClientSecret,
+        source: 'custom',
+        bundled,
+      };
+    }
+    if (bundledCreds?.clientId) {
+      return {
+        clientId: bundledCreds.clientId,
+        clientSecret: bundledCreds.clientSecret,
+        source: 'bundled',
+        bundled: true,
+      };
+    }
+    return {
+      clientId: '',
+      clientSecret: '',
+      source: 'none',
+      bundled: false,
+    };
+  }
+
+  getOAuthClientMeta(): {
+    clientId: string;
+    clientSecretSet: boolean;
+    bundled: boolean;
+    source: 'custom' | 'bundled' | 'none';
+  } {
+    const resolved = this.resolveOAuthClientConfig();
+    return {
+      clientId: resolved.clientId,
+      clientSecretSet: Boolean(resolved.clientSecret),
+      bundled: resolved.bundled,
+      source: resolved.source,
+    };
+  }
+
+  private pruneExpiredStates() {
+    const now = Date.now();
+    for (const [key, val] of this.pendingOAuthStates.entries()) {
+      if (now > val.expiresAt) {
+        this.pendingOAuthStates.delete(key);
+      }
+    }
+  }
+
+  getOAuthConsentUrl(redirectUri: string): { url: string; state: string } {
+    this.pruneExpiredStates();
+    const { clientId } = this.resolveOAuthClientConfig();
+    if (!clientId) {
+      throw new Error(
+        'OAuth Client ID belum diisi. Upload file client_secret.json atau isi Client ID terlebih dahulu.',
+      );
+    }
+
+    const state = crypto.randomBytes(24).toString('base64url');
+    const codeVerifier = crypto.randomBytes(32).toString('base64url');
+    const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+
+    this.pendingOAuthStates.set(state, {
+      codeVerifier,
+      redirectUri,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,
       response_type: 'code',
-      scope: 'https://www.googleapis.com/auth/drive',
+      scope: 'openid email profile https://www.googleapis.com/auth/drive',
       access_type: 'offline',
-      prompt: 'consent',
+      prompt: 'consent select_account',
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
     });
-    return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+    return {
+      url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+      state,
+    };
   }
 
-  async exchangeOAuthCode(code: string, redirectUri: string): Promise<{ connected: boolean }> {
-    const settings = this.repo.getSettings();
-    const clientId = settings.gdrive_oauth_client_id?.trim();
-    const clientSecret = settings.gdrive_oauth_client_secret?.trim();
-    if (!clientId || !clientSecret) {
-      throw new Error('OAuth Client ID dan Client Secret wajib diisi terlebih dahulu.');
+  private async fetchGoogleUserProfile(accessToken: string): Promise<{
+    email: string;
+    name: string;
+    picture: string;
+  }> {
+    try {
+      const resp = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!resp.ok) {
+        return { email: '', name: '', picture: '' };
+      }
+      const profile = (await resp.json()) as {
+        email?: string;
+        name?: string;
+        picture?: string;
+      };
+      return {
+        email: String(profile.email || '').trim(),
+        name: String(profile.name || '').trim(),
+        picture: String(profile.picture || '').trim(),
+      };
+    } catch {
+      return { email: '', name: '', picture: '' };
+    }
+  }
+
+  async exchangeOAuthCode(
+    code: string,
+    redirectUri: string,
+    state?: string,
+  ): Promise<{ connected: boolean; email: string; name: string; picture: string }> {
+    this.pruneExpiredStates();
+    if (!state) {
+      throw new Error(
+        'Parameter state Google Sign-In tidak ditemukan. Silakan klik "Sign in with Google" ulang.',
+      );
+    }
+    const pending = this.pendingOAuthStates.get(state);
+    this.pendingOAuthStates.delete(state);
+    if (!pending || Date.now() > pending.expiresAt) {
+      throw new Error(
+        'Sesi Google Sign-In tidak valid atau sudah kedaluwarsa. Silakan klik "Sign in with Google" lagi.',
+      );
+    }
+
+    const { clientId, clientSecret } = this.resolveOAuthClientConfig();
+    if (!clientId) {
+      throw new Error('OAuth Client ID belum diisi.');
+    }
+
+    const tokenBody = new URLSearchParams({
+      code,
+      client_id: clientId,
+      redirect_uri: pending.redirectUri || redirectUri,
+      grant_type: 'authorization_code',
+      code_verifier: pending.codeVerifier,
+    });
+    if (clientSecret) {
+      tokenBody.set('client_secret', clientSecret);
     }
 
     const resp = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        code,
-        client_id: clientId,
-        client_secret: clientSecret,
-        redirect_uri: redirectUri,
-        grant_type: 'authorization_code',
-      }),
+      body: tokenBody,
     });
 
     const data = (await resp.json()) as {
@@ -149,21 +360,67 @@ export class GoogleDriveService {
 
     if (!resp.ok || !data.access_token) {
       throw new Error(
-        `OAuth token exchange gagal: ${data.error_description || data.error || resp.status}`,
+        `Google Sign-In token exchange gagal: ${data.error_description || data.error || resp.status}`,
       );
     }
 
+    const profile = await this.fetchGoogleUserProfile(data.access_token);
+    const updatePatch: Record<string, string> = {
+      gdrive_auth_mode: 'oauth',
+      gdrive_oauth_email: profile.email,
+      gdrive_oauth_name: profile.name,
+      gdrive_oauth_picture: profile.picture,
+    };
     if (data.refresh_token) {
-      this.repo.updateSettings({
-        gdrive_auth_mode: 'oauth',
-        gdrive_oauth_refresh_token: data.refresh_token,
-      });
+      updatePatch.gdrive_oauth_refresh_token = data.refresh_token;
     }
+    this.repo.updateSettings(updatePatch);
+
     this.cachedToken = {
       token: data.access_token,
       expiresAt: Date.now() + ((data.expires_in || 3600) - 60) * 1000,
     };
-    return { connected: true };
+    return {
+      connected: true,
+      email: profile.email,
+      name: profile.name,
+      picture: profile.picture,
+    };
+  }
+
+  async revokeAndDisconnect(): Promise<void> {
+    const settings = this.repo.getSettings();
+    const tokenToRevoke =
+      settings.gdrive_oauth_refresh_token?.trim() || this.cachedToken?.token || '';
+    if (tokenToRevoke) {
+      try {
+        await fetch(
+          `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(tokenToRevoke)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          },
+        );
+      } catch {
+        // Best-effort token revocation; clear local credentials regardless
+      }
+    }
+
+    this.repo.updateSettings({
+      gdrive_auth_mode: 'oauth',
+      gdrive_oauth_refresh_token: '',
+      gdrive_oauth_email: '',
+      gdrive_oauth_name: '',
+      gdrive_oauth_picture: '',
+    });
+    this.clearTokenCache();
+  }
+
+  async createWorkspaceRootFolder(name = 'WA-Gemini-Workspace'): Promise<DriveFileItem> {
+    const cleanName = name.trim() || 'WA-Gemini-Workspace';
+    const folder = await this.ensureSubfolder('root', cleanName);
+    this.repo.updateSettings({ gdrive_root_folder_id: folder.id });
+    return folder;
   }
 
   async getAccessToken(): Promise<string> {
@@ -172,56 +429,25 @@ export class GoogleDriveService {
     }
 
     const settings = this.repo.getSettings();
-    if (settings.gdrive_auth_mode === 'oauth') {
-      const clientId = settings.gdrive_oauth_client_id?.trim();
-      const clientSecret = settings.gdrive_oauth_client_secret?.trim();
-      const refreshToken = settings.gdrive_oauth_refresh_token?.trim();
-      if (!clientId || !clientSecret || !refreshToken) {
-        throw new Error(
-          'OAuth Google Drive belum terhubung. Klik "Hubungkan dengan Google" terlebih dahulu.',
-        );
-      }
-
-      const resp = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: clientId,
-          client_secret: clientSecret,
-          refresh_token: refreshToken,
-          grant_type: 'refresh_token',
-        }),
-      });
-      const data = (await resp.json()) as {
-        access_token?: string;
-        expires_in?: number;
-        error?: string;
-        error_description?: string;
-      };
-      if (!resp.ok || !data.access_token) {
-        throw new Error(
-          `Refresh token Google Drive gagal: ${data.error_description || data.error || resp.status}`,
-        );
-      }
-      this.cachedToken = {
-        token: data.access_token,
-        expiresAt: Date.now() + ((data.expires_in || 3600) - 60) * 1000,
-      };
-      return data.access_token;
+    const { clientId, clientSecret } = this.resolveOAuthClientConfig();
+    const refreshToken = settings.gdrive_oauth_refresh_token?.trim();
+    if (!clientId || !refreshToken) {
+      throw new Error('Akun Google belum login. Klik "Sign in with Google" terlebih dahulu.');
     }
 
-    // Service Account JWT flow
-    const sa = parseServiceAccountJson(settings.gdrive_service_account_json || '');
-    const assertion = createServiceAccountJwt(sa);
-    const tokenUri = sa.token_uri || 'https://oauth2.googleapis.com/token';
+    const body = new URLSearchParams({
+      client_id: clientId,
+      refresh_token: refreshToken,
+      grant_type: 'refresh_token',
+    });
+    if (clientSecret) {
+      body.set('client_secret', clientSecret);
+    }
 
-    const resp = await fetch(tokenUri, {
+    const resp = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-        assertion,
-      }),
+      body,
     });
     const data = (await resp.json()) as {
       access_token?: string;
@@ -231,10 +457,9 @@ export class GoogleDriveService {
     };
     if (!resp.ok || !data.access_token) {
       throw new Error(
-        `Autentikasi Service Account gagal: ${data.error_description || data.error || resp.status}`,
+        `Refresh token Google Sign-In gagal: ${data.error_description || data.error || resp.status}`,
       );
     }
-
     this.cachedToken = {
       token: data.access_token,
       expiresAt: Date.now() + ((data.expires_in || 3600) - 60) * 1000,

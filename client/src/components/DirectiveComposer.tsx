@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, BookOpen, Loader2, Send, Sparkles, Wand2 } from 'lucide-react';
+import { AlertTriangle, BookOpen, Loader2, Paperclip, Send, Sparkles, Wand2 } from 'lucide-react';
 import type { DraftMessage, RagSourceRef } from '../types';
 
 interface DirectiveComposerProps {
@@ -12,6 +12,8 @@ interface DirectiveComposerProps {
     draftId?: string;
     ragSources?: RagSourceRef[];
   }) => Promise<void>;
+  onOpenAttachment?: () => void;
+  attachmentOpen?: boolean;
 }
 
 const QUICK_CHIPS = [
@@ -26,6 +28,8 @@ export function DirectiveComposer({
   pendingDraft,
   onGenerateDirective,
   onSend,
+  onOpenAttachment,
+  attachmentOpen = false,
 }: DirectiveComposerProps) {
   const [directive, setDirective] = useState('');
   const [messageText, setMessageText] = useState('');
@@ -169,6 +173,20 @@ export function DirectiveComposer({
 
       {/* Final Editable Message Box */}
       <div className="flex items-end gap-2">
+        {onOpenAttachment && (
+          <button
+            type="button"
+            onClick={onOpenAttachment}
+            title="Lampirkan file dari Perangkat Lokal atau Google Drive"
+            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition ${
+              attachmentOpen
+                ? 'border-emerald-500 bg-emerald-600 text-white'
+                : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700'
+            }`}
+          >
+            <Paperclip className="h-4 w-4" />
+          </button>
+        )}
         <textarea
           rows={3}
           value={messageText}

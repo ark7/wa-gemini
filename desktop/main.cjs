@@ -105,6 +105,7 @@ function startBackendServer() {
     ...process.env,
     WA_GEMINI_DATA_DIR: dataDir,
     WA_GEMINI_STATIC_DIR: staticDir,
+    WA_GEMINI_OAUTH_JSON_PATH: path.join(bundleDir, 'config', 'google-oauth-client.json'),
     HOST,
     PORT: String(PORT),
   };

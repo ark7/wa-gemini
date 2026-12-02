@@ -71,6 +71,7 @@ export interface ChatMessage {
   media_name?: string | null;
   media_mime?: string | null;
   media_drive_id?: string | null;
+  media_local_path?: string | null;
   created_at: number;
 }
 
@@ -204,12 +205,18 @@ export interface MaskedSettings {
   gdrive_oauth_client_secret_masked: string;
   gdrive_oauth_client_secret_set: boolean;
   gdrive_oauth_connected: boolean;
+  gdrive_oauth_email: string;
+  gdrive_oauth_name: string;
+  gdrive_oauth_picture: string;
   gdrive_root_folder_id: string;
   gdrive_media_folder_id: string;
   gdrive_media_folder_name: string;
   gdrive_auto_sync_hours: string;
   gdrive_last_sync_at: string;
   gdrive_last_sync_summary: string;
+  local_media_last_dir: string;
+  local_media_recent_dirs: string;
+  local_media_pinned_dir: string;
   repo_url: string;
   repo_branch: string;
   repo_token_masked: string;
@@ -225,7 +232,12 @@ export interface GDriveStatus {
   oauthClientId: string;
   oauthClientSecretSet: boolean;
   oauthClientSecretMasked: string;
+  oauthBundled?: boolean;
+  oauthSource?: 'custom' | 'bundled' | 'none';
   oauthConnected: boolean;
+  oauthEmail: string;
+  oauthName: string;
+  oauthPicture: string;
   rootFolderId: string;
   mediaFolderId: string;
   mediaFolderName: string;
@@ -316,4 +328,37 @@ export interface SavedContact {
   save_on_phone: number;
   created_at: number;
   updated_at: number;
+}
+
+export interface LocalFolderItem {
+  name: string;
+  path: string;
+}
+
+export interface LocalFileItem {
+  name: string;
+  path: string;
+  size: number;
+  mimeType: string;
+  mediaType: MediaType;
+  modifiedTime: number;
+}
+
+export interface LocalQuickDir {
+  label: string;
+  path: string;
+}
+
+export interface LocalBrowseResult {
+  currentPath: string;
+  currentName: string;
+  parentPath: string | null;
+  breadcrumbs: LocalFolderItem[];
+  roots: LocalQuickDir[];
+  quickDirs: LocalQuickDir[];
+  recentDirs: LocalFolderItem[];
+  lastDir: string;
+  pinnedDir: string;
+  folders: LocalFolderItem[];
+  files: LocalFileItem[];
 }

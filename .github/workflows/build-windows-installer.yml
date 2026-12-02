@@ -53,6 +53,8 @@ jobs:
           echo "version=$raw" >> $env:GITHUB_OUTPUT
 
       - name: Prepare isolated desktop backend bundle
+        env:
+          GOOGLE_OAUTH_CLIENT_JSON: ${{ secrets.GOOGLE_OAUTH_CLIENT_JSON }}
         run: node scripts/prepare-desktop-bundle.mjs
 
       - name: Verify desktop bundle integrity (zero symlinks / self-loop)

@@ -4,15 +4,18 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
   Circle,
   Cloud,
   Copy,
   DatabaseBackup,
   Download,
+  FolderPlus,
   FolderSync,
   GitBranch,
   HelpCircle,
   Loader2,
+  LogOut,
   Monitor,
   QrCode,
   RefreshCw,
@@ -22,6 +25,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { getSocket } from '../lib/socket';
 import type {
   DashboardSummary,
   GDriveStatus,
@@ -82,15 +86,14 @@ export function SetupGuideView({
 }: SetupGuideViewProps) {
   const [subTab, setSubTab] = useState<'checklist' | 'gdrive' | 'updater' | 'windows'>('checklist');
 
-  // Google Drive Workspace state
+  // Google Drive Workspace state (100% Google Sign-In OAuth 2.0 + PKCE)
   const [gdriveStatus, setGdriveStatus] = useState<GDriveStatus | null>(null);
   const [deviceName, setDeviceName] = useState('');
-  const [authMode, setAuthMode] = useState<'service_account' | 'oauth'>('service_account');
-  const [saJson, setSaJson] = useState('');
   const [oauthClientId, setOauthClientId] = useState('');
   const [oauthClientSecret, setOauthClientSecret] = useState('');
   const [rootFolderId, setRootFolderId] = useState('');
   const [autoSyncHours, setAutoSyncHours] = useState<'0' | '6' | '24'>('0');
+  const [showOAuthConfig, setShowOAuthConfig] = useState(false);
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveMsg, setDriveMsg] = useState<string | null>(null);
   const [driveError, setDriveError] = useState<string | null>(null);
@@ -111,10 +114,12 @@ export function SetupGuideView({
       const [gd, upd] = await Promise.all([api.getGDriveStatus(), api.getUpdaterStatus()]);
       setGdriveStatus(gd);
       setDeviceName(gd.deviceName || '');
-      setAuthMode(gd.authMode || 'service_account');
-      setOauthClientId(gd.oauthClientId || '');
+      setOauthClientId(gd.oauthSource === 'custom' ? gd.oauthClientId || '' : '');
       setRootFolderId(gd.rootFolderId || '');
       setAutoSyncHours((gd.autoSyncHours as '0' | '6' | '24') || '0');
+      if (!gd.oauthClientId && !gd.oauthBundled) {
+        setShowOAuthConfig(true);
+      }
 
       setUpdaterStatus(upd);
       setRepoUrl(upd.repoConfig.repo_url || 'https://github.com/ark7/wa-gemini');
@@ -127,6 +132,36 @@ export function SetupGuideView({
 
   useEffect(() => {
     loadDriveAndUpdater();
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('gdrive') === 'connected') {
+      setSubTab('gdrive');
+      setDriveMsg('Google Sign-In berhasil! Akun Google Drive Anda sudah terhubung.');
+      params.delete('gdrive');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+
+    const socket = getSocket();
+    const onDriveUpdated = (next: GDriveStatus) => {
+      setGdriveStatus(next);
+      setRootFolderId(next.rootFolderId || '');
+      setOauthClientId(next.oauthSource === 'custom' ? next.oauthClientId || '' : '');
+      onSettingsChanged?.();
+    };
+    const onFocus = () => {
+      api
+        .getGDriveStatus()
+        .then((next) => setGdriveStatus(next))
+        .catch(() => {});
+    };
+
+    socket.on('gdrive:updated', onDriveUpdated);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      socket.off('gdrive:updated', onDriveUpdated);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   const handleSaveDriveConfig = async (e?: FormEvent) => {
@@ -137,17 +172,14 @@ export function SetupGuideView({
     try {
       const payload: Parameters<typeof api.updateGDriveConfig>[0] = {
         device_name: deviceName.trim(),
-        gdrive_auth_mode: authMode,
         gdrive_oauth_client_id: oauthClientId.trim(),
         gdrive_root_folder_id: rootFolderId.trim(),
         gdrive_auto_sync_hours: autoSyncHours,
       };
-      if (saJson.trim()) payload.gdrive_service_account_json = saJson.trim();
       if (oauthClientSecret.trim()) payload.gdrive_oauth_client_secret = oauthClientSecret.trim();
 
       const next = await api.updateGDriveConfig(payload);
       setGdriveStatus(next);
-      setSaJson('');
       setOauthClientSecret('');
       setDriveMsg('Konfigurasi Google Drive Workspace tersimpan.');
       onSettingsChanged?.();
@@ -167,11 +199,30 @@ export function SetupGuideView({
       const res = await api.initGDriveWorkspace();
       setGdriveStatus(res.status);
       setDriveMsg(
-        `Terhubung! 4 folder Workspace siap: Knowledge-RAG, Personas-Samples, Backups, Chat-Archives.`,
+        'Terhubung! 5 folder Workspace siap: Knowledge-RAG, Personas-Samples, Backups, Chat-Archives, Media-Sales.',
       );
       onSettingsChanged?.();
     } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Gagal terhubung ke Google Drive');
+      setDriveError(err instanceof Error ? err.message : 'Gagal inisialisasi folder Drive');
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleCreateAutoRootFolder = async () => {
+    setDriveBusy(true);
+    setDriveError(null);
+    setDriveMsg(null);
+    try {
+      const res = await api.createGDriveRootWorkspace('WA-Gemini-Workspace');
+      setGdriveStatus(res.status);
+      setRootFolderId(res.status.rootFolderId);
+      setDriveMsg(
+        'Folder "WA-Gemini-Workspace" beserta 5 subfolder Workspace berhasil dibuat & diset sebagai default!',
+      );
+      onSettingsChanged?.();
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Gagal membuat folder Workspace otomatis');
     } finally {
       setDriveBusy(false);
     }
@@ -180,15 +231,38 @@ export function SetupGuideView({
   const handleOAuthConnect = async () => {
     setDriveBusy(true);
     setDriveError(null);
+    setDriveMsg(null);
     try {
       await handleSaveDriveConfig();
       const res = await api.getGDriveOAuthUrl();
       window.open(res.url, '_blank', 'noopener,noreferrer');
       setDriveMsg(
-        `Tab login Google dibuka. Pastikan Redirect URI di Google Cloud Console terdaftar: ${res.redirectUri}`,
+        'Halaman Google Sign-In telah dibuka di browser. Selesaikan login lalu status akan otomatis diperbarui.',
       );
     } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Gagal memulai OAuth Google');
+      setDriveError(err instanceof Error ? err.message : 'Gagal memulai Google Sign-In');
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleImportOAuthJson = async (file: File | null) => {
+    if (!file) return;
+    setDriveBusy(true);
+    setDriveError(null);
+    setDriveMsg(null);
+    try {
+      const text = await file.text();
+      const next = await api.importGDriveOAuthJson(text);
+      setGdriveStatus(next);
+      setOauthClientId(next.oauthClientId);
+      setShowOAuthConfig(false);
+      setDriveMsg(
+        `File "${file.name}" berhasil diimpor! Sekarang tinggal klik tombol "Sign in with Google".`,
+      );
+      onSettingsChanged?.();
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Gagal membaca file JSON OAuth Client');
     } finally {
       setDriveBusy(false);
     }
@@ -211,13 +285,6 @@ export function SetupGuideView({
     } finally {
       setDriveBusy(false);
     }
-  };
-
-  const handleSaFileSelect = async (file: File | null) => {
-    if (!file) return;
-    const text = await file.text();
-    setSaJson(text);
-    setDriveMsg(`File "${file.name}" dimuat. Klik "Simpan & Inisialisasi 4 Folder" untuk mengaktifkan.`);
   };
 
   const handleSaveRepoConfig = async (e: FormEvent) => {
@@ -494,11 +561,11 @@ export function SetupGuideView({
                   <Cloud className="h-5 w-5 text-emerald-600" />
                   <div>
                     <h3 className="font-bold text-slate-900">
-                      Koneksi Google Drive Workspace (API Langsung)
+                      Google Drive Workspace (Google Sign-In)
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Mendukung Shared Drives (Drive Bersama) Google Workspace maupun My Drive tanpa
-                      perlu install Google Drive for Desktop.
+                      Login langsung dengan akun Google / Google Workspace untuk menyimpan brosur
+                      RAG, Persona AI, Backup SQLite, Arsip Chat, dan Media Sales.
                     </p>
                   </div>
                 </div>
@@ -506,11 +573,231 @@ export function SetupGuideView({
                   className={`rounded-full px-3 py-1 text-xs font-semibold ${
                     gdriveStatus?.configured
                       ? 'bg-emerald-100 text-emerald-700'
-                      : 'bg-slate-100 text-slate-600'
+                      : gdriveStatus?.oauthConnected
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-slate-100 text-slate-600'
                   }`}
                 >
-                  {gdriveStatus?.configured ? 'Siap Sinkronisasi' : 'Belum Dikonfigurasi'}
+                  {gdriveStatus?.configured
+                    ? 'Siap Sinkronisasi'
+                    : gdriveStatus?.oauthConnected
+                      ? 'Pilih Folder Workspace'
+                      : 'Belum Sign-In'}
                 </span>
+              </div>
+
+              {/* Google Sign-In Account Card */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                {gdriveStatus?.oauthConnected ? (
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      {gdriveStatus.oauthPicture ? (
+                        <img
+                          src={gdriveStatus.oauthPicture}
+                          alt={gdriveStatus.oauthName || 'Google Avatar'}
+                          className="h-11 w-11 rounded-full border border-slate-200 object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-emerald-600 text-sm font-bold text-white">
+                          {(gdriveStatus.oauthName || gdriveStatus.oauthEmail || 'G')
+                            .charAt(0)
+                            .toUpperCase()}
+                        </div>
+                      )}
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-bold text-slate-900">
+                            {gdriveStatus.oauthName || 'Akun Google Terhubung'}
+                          </p>
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            Terhubung
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600">
+                          {gdriveStatus.oauthEmail || 'OAuth 2.0 Aktif'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleOAuthConnect}
+                        disabled={driveBusy}
+                        className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        Ganti Akun Google
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setDriveBusy(true);
+                          try {
+                            const st = await api.disconnectGDriveOAuth();
+                            setGdriveStatus(st);
+                            setDriveMsg('Akun Google berhasil Sign Out.');
+                            onSettingsChanged?.();
+                          } finally {
+                            setDriveBusy(false);
+                          }
+                        }}
+                        disabled={driveBusy}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        Sign Out
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">
+                        Login dengan Akun Google Workspace Anda
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-600">
+                        Menggunakan OAuth 2.0 + PKCE aman. Anda dapat mengakses My Drive maupun
+                        Shared Drives tim.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleOAuthConnect}
+                      disabled={driveBusy}
+                      className="inline-flex items-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                        />
+                      </svg>
+                      Sign in with Google
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Collapsible OAuth Client Settings */}
+              <div className="rounded-xl border border-slate-200 bg-white">
+                <button
+                  type="button"
+                  onClick={() => setShowOAuthConfig((v) => !v)}
+                  className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <span>
+                    Pengaturan OAuth Client ID (Google Cloud){' '}
+                    {gdriveStatus?.oauthSource === 'bundled'
+                      ? '· Siap 1-Klik (Bawaan Aplikasi)'
+                      : gdriveStatus?.oauthSource === 'custom'
+                        ? '· Custom Client ID Aktif'
+                        : '· Perlu Diisi Sekali'}
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 text-slate-400 transition-transform ${
+                      showOAuthConfig ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {showOAuthConfig && (
+                  <div className="space-y-3 border-t border-slate-100 bg-slate-50/50 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600">
+                        Cara tercepat: upload file <code>client_secret_*.json</code> hasil unduhan
+                        Google Cloud Console.
+                      </span>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100">
+                        <Upload className="h-3.5 w-3.5" />
+                        Import client_secret.json
+                        <input
+                          type="file"
+                          accept=".json"
+                          onChange={(e) => void handleImportOAuthJson(e.target.files?.[0] || null)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">
+                          OAuth Client ID
+                        </label>
+                        <input
+                          type="text"
+                          value={oauthClientId}
+                          onChange={(e) => setOauthClientId(e.target.value)}
+                          placeholder="xxx.apps.googleusercontent.com"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">
+                          OAuth Client Secret{' '}
+                          {gdriveStatus?.oauthClientSecretSet
+                            ? `(${gdriveStatus.oauthClientSecretMasked})`
+                            : '(Opsional untuk Desktop Client)'}
+                        </label>
+                        <input
+                          type="password"
+                          value={oauthClientSecret}
+                          onChange={(e) => setOauthClientSecret(e.target.value)}
+                          placeholder="GOCSPX-... (kosongkan jika tidak perlu)"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-slate-500">
+                      Pastikan Redirect URI ini terdaftar di Google Cloud Console → Credentials →
+                      OAuth Client:{' '}
+                      <code className="rounded bg-slate-200/70 px-1.5 py-0.5 text-slate-800">
+                        {`${window.location.origin}/api/gdrive/oauth/callback`}
+                      </code>
+                    </p>
+
+                    {gdriveStatus?.oauthSource === 'custom' && gdriveStatus?.oauthBundled && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setDriveBusy(true);
+                            try {
+                              const next = await api.updateGDriveConfig({
+                                gdrive_oauth_client_id: '',
+                                gdrive_oauth_client_secret: '',
+                              });
+                              setGdriveStatus(next);
+                              setOauthClientId('');
+                              setOauthClientSecret('');
+                              setShowOAuthConfig(false);
+                              setDriveMsg('Kembali menggunakan Google OAuth bawaan aplikasi.');
+                              onSettingsChanged?.();
+                            } finally {
+                              setDriveBusy(false);
+                            }
+                          }}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          Kembali ke Bawaan Aplikasi
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -530,13 +817,25 @@ export function SetupGuideView({
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
                     Root Folder ID / Shared Drive ID
                   </label>
-                  <input
-                    type="text"
-                    value={rootFolderId}
-                    onChange={(e) => setRootFolderId(e.target.value)}
-                    placeholder="ID dari URL .../folders/<FOLDER_ID>"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={rootFolderId}
+                      onChange={(e) => setRootFolderId(e.target.value)}
+                      placeholder="Isi manual atau klik Buat Otomatis"
+                      className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCreateAutoRootFolder}
+                      disabled={driveBusy || !gdriveStatus?.oauthConnected}
+                      title="Otomatis buat folder WA-Gemini-Workspace di My Drive"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" />
+                      Buat Otomatis
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -554,137 +853,6 @@ export function SetupGuideView({
                 </div>
               </div>
 
-              {/* Auth mode tabs */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                <div className="mb-3 flex flex-wrap gap-4 text-xs font-semibold">
-                  <label className="flex cursor-pointer items-center gap-2">
-                    <input
-                      type="radio"
-                      name="gdrive_auth_mode"
-                      checked={authMode === 'service_account'}
-                      onChange={() => setAuthMode('service_account')}
-                      className="accent-emerald-600"
-                    />
-                    Service Account JSON (Direkomendasikan untuk Tim CS)
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2">
-                    <input
-                      type="radio"
-                      name="gdrive_auth_mode"
-                      checked={authMode === 'oauth'}
-                      onChange={() => setAuthMode('oauth')}
-                      className="accent-emerald-600"
-                    />
-                    OAuth 2.0 Login (Akun Google Workspace)
-                  </label>
-                </div>
-
-                {authMode === 'service_account' ? (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="text-slate-600">
-                        Status:{' '}
-                        {gdriveStatus?.serviceAccountSet ? (
-                          <strong className="text-emerald-700">
-                            Tersimpan ({gdriveStatus.serviceAccountEmail})
-                          </strong>
-                        ) : (
-                          <span className="text-amber-700">Belum ada file JSON</span>
-                        )}
-                      </span>
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100">
-                        <Upload className="h-3.5 w-3.5" />
-                        Upload File JSON Service Account
-                        <input
-                          type="file"
-                          accept=".json"
-                          onChange={(e) => handleSaFileSelect(e.target.files?.[0] || null)}
-                          className="hidden"
-                        />
-                      </label>
-                    </div>
-                    <textarea
-                      rows={4}
-                      value={saJson}
-                      onChange={(e) => setSaJson(e.target.value)}
-                      placeholder={
-                        gdriveStatus?.serviceAccountSet
-                          ? 'Service Account JSON sudah tersimpan aman. Tempel ulang hanya jika ingin mengganti...'
-                          : 'Atau paste isi file JSON Service Account Google Cloud di sini...'
-                      }
-                      className="w-full rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs"
-                    />
-                    <p className="text-[11px] text-slate-500">
-                      Penting: Share folder Google Drive Workspace / Shared Drive target ke alamat
-                      email Service Account (<code>client_email</code>) dengan akses{' '}
-                      <strong>Content Manager / Editor</strong>.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                      <div>
-                        <label className="mb-1 block text-xs font-semibold text-slate-700">
-                          OAuth Client ID
-                        </label>
-                        <input
-                          type="text"
-                          value={oauthClientId}
-                          onChange={(e) => setOauthClientId(e.target.value)}
-                          placeholder="xxx.apps.googleusercontent.com"
-                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-semibold text-slate-700">
-                          OAuth Client Secret{' '}
-                          {gdriveStatus?.oauthClientSecretSet
-                            ? `(${gdriveStatus.oauthClientSecretMasked})`
-                            : ''}
-                        </label>
-                        <input
-                          type="password"
-                          value={oauthClientSecret}
-                          onChange={(e) => setOauthClientSecret(e.target.value)}
-                          placeholder="GOCSPX-..."
-                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={handleOAuthConnect}
-                        disabled={driveBusy}
-                        className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
-                      >
-                        {gdriveStatus?.oauthConnected
-                          ? 'Hubungkan Ulang Akun Google'
-                          : 'Hubungkan dengan Google Workspace'}
-                      </button>
-                      {gdriveStatus?.oauthConnected && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const st = await api.disconnectGDriveOAuth();
-                            setGdriveStatus(st);
-                          }}
-                          className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
-                        >
-                          Putuskan OAuth
-                        </button>
-                      )}
-                      <span className="text-xs text-slate-600">
-                        Status OAuth:{' '}
-                        <strong>
-                          {gdriveStatus?.oauthConnected ? 'Terhubung' : 'Belum Login'}
-                        </strong>
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="submit"
@@ -696,7 +864,7 @@ export function SetupGuideView({
                 <button
                   type="button"
                   onClick={handleInitDrive}
-                  disabled={driveBusy}
+                  disabled={driveBusy || !gdriveStatus?.oauthConnected}
                   className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {driveBusy ? (

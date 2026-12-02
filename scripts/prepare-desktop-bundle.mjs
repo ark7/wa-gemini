@@ -52,6 +52,26 @@ function copyRealTree(src, dest, options = {}) {
   }
 }
 
+function injectBundledOAuthJson(targetDir) {
+  const rawEnv = process.env.GOOGLE_OAUTH_CLIENT_JSON?.trim();
+  const localFile = path.join(ROOT, 'config', 'google-oauth-client.json');
+  let rawJson = '';
+  if (rawEnv) {
+    rawJson = rawEnv;
+  } else if (fs.existsSync(localFile)) {
+    rawJson = fs.readFileSync(localFile, 'utf8');
+  }
+  if (!rawJson) {
+    console.log('[desktop-bundle] No bundled Google OAuth JSON provided (optional).');
+    return;
+  }
+  JSON.parse(rawJson);
+  const cfgDir = path.join(targetDir, 'config');
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(path.join(cfgDir, 'google-oauth-client.json'), rawJson, 'utf8');
+  console.log('[desktop-bundle] Bundled config/google-oauth-client.json included.');
+}
+
 async function ensureNodeWinZip() {
   fs.mkdirSync(CACHE_DIR, { recursive: true });
   const cachedPath = path.join(CACHE_DIR, NODE_ZIP_NAME);
@@ -177,6 +197,7 @@ async function main() {
     copyRealTree(path.join(ROOT, 'client', 'dist'), path.join(BUNDLE_DIR, 'client', 'dist'));
     fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(BUNDLE_DIR, 'package.json'));
     fs.copyFileSync(icoPath, path.join(BUNDLE_DIR, 'wa-gemini.ico'));
+    injectBundledOAuthJson(BUNDLE_DIR);
 
     let commitSha = null;
     try {

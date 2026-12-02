@@ -64,27 +64,28 @@ export const USER_GUIDES: Record<NavTab, MenuGuide> = {
   inbox: {
     tab: 'inbox',
     title: 'Panduan Inbox Chat & Co-Pilot',
-    subtitle: 'Balas chat, Mixing Directive AI, Media Drive & Simpan Kontak',
+    subtitle: 'Balas chat, Mixing Directive AI, Lampiran Lokal/Drive & Simpan Kontak',
     summary:
-      'Pusat kerja utama tim CS & Supervisor. Anda bisa mengirim balasan manual, menyuruh AI menyusun draft dengan arahan singkat, mengirim brosur dari Google Drive, dan menyimpan kontak baru.',
+      'Pusat kerja utama tim CS & Supervisor. Anda bisa mengirim balasan manual, menyuruh AI menyusun draft dengan arahan singkat, melampirkan gambar/PDF dari Perangkat Lokal (dengan memori folder terakhir otomatis) atau Google Drive, serta menyimpan kontak baru.',
     quickSteps: [
       'Pilih tab antrean di kiri ("Belum Dijawab" atau "Perlu Arahan") lalu klik chat.',
       'Pilih mode di header chat: Auto (AI balas otomatis), Hybrid (AI buatkan draft), atau Manual.',
       'Gunakan kolom Mixing Directive di bawah chat untuk memberi instruksi cepat ke AI sebelum kirim.',
-      'Klik tombol "Media Drive" di kanan atas chat untuk kirim gambar, video, atau PDF langsung.',
+      'Klik ikon klip kertas (📎) di sebelah kotak pesan atau tombol "Lampiran" di kanan atas untuk kirim file dari Perangkat Lokal maupun Google Drive.',
     ],
     useCases: [
       {
-        title: 'Kirim Brosur PDF / Gambar Produk Langsung Sambil Chat',
+        title: 'Kirim Brosur / Foto dari Perangkat Lokal (Folder Terakhir Otomatis)',
         situation:
           'Pelanggan bertanya "Boleh kirim katalog harga dan foto produk yang warna hitam kak?".',
         steps: [
-          'Di dalam chat aktif, klik tombol "Media Drive" di header atas (atau klik tab Media Drive di panel kanan).',
-          'Folder Default Media otomatis terbuka; gunakan filter "PDF" atau "Gambar" untuk mencari file.',
-          'Klik file yang diinginkan, isi caption singkat (mis. "Berikut katalog terbarunya Kak!"), lalu klik "Kirim ke Pelanggan".',
+          'Klik ikon klip kertas (📎) di sebelah kotak chat untuk membuka tab "Lampiran → Perangkat Lokal".',
+          'Pilih folder penyimpanan di PC (mis. Documents/Brosur) atau klik "Pilih via File Explorer" / drag-and-drop file ke panel.',
+          'Saat nanti membuka panel Lampiran lagi untuk pelanggan lain, WA-Gemini otomatis membuka kembali folder terakhir yang Anda gunakan.',
+          'Klik file gambar/PDF yang ingin dikirim, isi caption singkat, lalu klik "Kirim ke Pelanggan".',
         ],
         result:
-          'Gambar/PDF terkirim ke WhatsApp pelanggan lengkap dengan preview di gelembung chat tanpa berpindah halaman.',
+          'Gambar/PDF terkirim ke WhatsApp lengkap dengan preview di gelembung chat tanpa perlu mencari ulang foldernya.',
       },
       {
         title: 'Mixing Directive: Nego Harga & Diskon Khusus',
@@ -374,7 +375,7 @@ export const USER_GUIDES: Record<NavTab, MenuGuide> = {
       'Pusat instalasi awal dan pemeliharaan: periksa kelengkapan 5 langkah setup, hubungkan Google Drive Workspace, set Folder Default Media, cek pembaruan aplikasi, dan lihat panduan Windows.',
     quickSteps: [
       'Cek tab "Checklist Setup" sampai seluruh 5 indikator bercentang hijau.',
-      'Di tab "Google Drive Workspace", unggah Service Account JSON atau login OAuth, lalu klik Inisialisasi Folder & pilih Folder Default Media Sales.',
+      'Di tab "Google Drive Workspace", upload client_secret.json (cukup sekali), klik "Sign in with Google", lalu klik "Buat Folder WA-Gemini-Workspace Otomatis" & pilih Folder Default Media Sales.',
       'Di tab "Cek Update Repo", klik "Cek Update Sekarang" bila ada versi baru dari GitHub.',
       'Buka tab "Panduan Windows CS" untuk membagikan cara install 1-klik ke PC tim CS baru.',
     ],
@@ -385,8 +386,8 @@ export const USER_GUIDES: Record<NavTab, MenuGuide> = {
           'Ada anggota tim CS baru yang baru dibelikan laptop Windows dan harus segera memakai WA-Gemini.',
         steps: [
           'Kirim file installer `WA-Gemini-Setup-x64.exe` (atau jalankan `WA-Gemini-QuickInstall.cmd`) ke laptop CS baru.',
-          'Di menu Setup & Update → tab Google Drive Workspace, unggah file Service Account JSON tim dan masukkan Root Folder ID yang sama.',
-          'Klik Sinkronkan untuk menarik seluruh brosur RAG dan Persona AI tim.',
+          'Di menu Setup & Update → tab Google Drive Workspace, upload `client_secret.json` lalu klik "Sign in with Google" dengan akun Google Workspace tim.',
+          'Pilih Shared Drive / Root Folder tim lalu klik Sinkronkan untuk menarik seluruh brosur RAG dan Persona AI tim.',
         ],
         result:
           'Laptop CS baru langsung memiliki brosur produk, gaya bicara AI, dan akses folder media promosi yang seragam dengan tim.',

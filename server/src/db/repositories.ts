@@ -441,6 +441,7 @@ export class AppRepository {
     media_name?: string | null;
     media_mime?: string | null;
     media_drive_id?: string | null;
+    media_local_path?: string | null;
     created_at?: number;
   }): ChatMessage {
     const id = input.id || randomUUID();
@@ -450,8 +451,8 @@ export class AppRepository {
       .prepare(
         `INSERT INTO messages (
           id, wa_message_id, conversation_jid, sender, content, directive_used, rag_sources_json, persona_name,
-          media_type, media_name, media_mime, media_drive_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          media_type, media_name, media_mime, media_drive_id, media_local_path, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -466,6 +467,7 @@ export class AppRepository {
         input.media_name ?? null,
         input.media_mime ?? null,
         input.media_drive_id ?? null,
+        input.media_local_path ?? null,
         created_at,
       );
 
@@ -500,6 +502,7 @@ export class AppRepository {
       media_name: input.media_name ?? null,
       media_mime: input.media_mime ?? null,
       media_drive_id: input.media_drive_id ?? null,
+      media_local_path: input.media_local_path ?? null,
       created_at,
     };
   }
@@ -520,6 +523,7 @@ export class AppRepository {
       media_name: r.media_name ?? null,
       media_mime: r.media_mime ?? null,
       media_drive_id: r.media_drive_id ?? null,
+      media_local_path: r.media_local_path ?? null,
       created_at: r.created_at,
     };
   }

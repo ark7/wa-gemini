@@ -3,6 +3,7 @@ import { AppRepository } from '../db/repositories.js';
 import type { AiMode, ChatMessage, Conversation, DraftMessage, MediaType, RagSourceRef } from '../types.js';
 import { classifyMediaType, type GoogleDriveService } from './gdrive.js';
 import type { LlmServiceInterface } from './llm.js';
+import { detectLocalMimeType, type LocalFilesService } from './localFiles.js';
 import type { RagService } from './rag.js';
 import type { TrainerService } from './trainer.js';
 
@@ -30,6 +31,7 @@ export class OrchestratorService {
     private readonly trainer: TrainerService,
     private readonly wa: WhatsAppGatewayInterface,
     private readonly gdrive?: GoogleDriveService,
+    private readonly localFiles?: LocalFilesService,
   ) {}
 
   attachSocketServer(io: SocketServer) {
@@ -289,6 +291,64 @@ export class OrchestratorService {
     return { message, conversation: updatedConv };
   }
 
+  private async deliverSupervisorMedia(
+    jid: string,
+    input: {
+      buffer: Buffer;
+      fileName: string;
+      mimeType: string;
+      mediaType: MediaType;
+      caption?: string;
+      mediaDriveId?: string | null;
+      mediaLocalPath?: string | null;
+    },
+  ): Promise<{ message: ChatMessage; conversation: Conversation }> {
+    const conv = this.repo.getConversation(jid);
+    if (!conv) throw new Error('Percakapan tidak ditemukan.');
+    if (!this.wa.sendMediaMessage) {
+      throw new Error('Gateway WhatsApp tidak mendukung pengiriman media.');
+    }
+
+    const trimmedCaption = input.caption?.trim() || '';
+    const waMsgId = await this.wa.sendMediaMessage(jid, {
+      buffer: input.buffer,
+      fileName: input.fileName,
+      mimeType: input.mimeType,
+      caption: trimmedCaption || undefined,
+    });
+
+    const labelMap: Record<MediaType, string> = {
+      image: 'Gambar',
+      video: 'Video',
+      pdf: 'PDF',
+      document: 'Dokumen',
+    };
+    const displayContent = trimmedCaption || `[${labelMap[input.mediaType]}] ${input.fileName}`;
+
+    const message = this.repo.insertMessage({
+      wa_message_id: waMsgId,
+      conversation_jid: jid,
+      sender: 'supervisor',
+      content: displayContent,
+      media_type: input.mediaType,
+      media_name: input.fileName,
+      media_mime: input.mimeType,
+      media_drive_id: input.mediaDriveId ?? null,
+      media_local_path: input.mediaLocalPath ?? null,
+    });
+
+    const settings = this.repo.getSettings();
+    if (settings.auto_pause_on_human_reply === 'true' && conv.ai_mode === 'auto') {
+      this.repo.updateConversationMode(jid, { ai_mode: 'hybrid' });
+    }
+
+    const updatedConv = this.repo.getConversation(jid)!;
+    this.emit('message:new', { jid, message });
+    this.emit('chat:updated', { conversation: updatedConv });
+
+    return { message, conversation: updatedConv };
+  }
+
   async sendDriveMediaMessage(
     jid: string,
     input: { fileId: string; caption?: string },
@@ -316,44 +376,61 @@ export class OrchestratorService {
     }
 
     const mediaType: MediaType = classifyMediaType(meta.mimeType, meta.name);
-    const trimmedCaption = input.caption?.trim() || '';
-
-    const waMsgId = await this.wa.sendMediaMessage(jid, {
+    return this.deliverSupervisorMedia(jid, {
       buffer,
       fileName: meta.name,
       mimeType: meta.mimeType,
-      caption: trimmedCaption || undefined,
+      mediaType,
+      caption: input.caption,
+      mediaDriveId: meta.id,
     });
+  }
 
-    const labelMap: Record<MediaType, string> = {
-      image: 'Gambar',
-      video: 'Video',
-      pdf: 'PDF',
-      document: 'Dokumen',
-    };
-    const displayContent = trimmedCaption || `[${labelMap[mediaType]}] ${meta.name}`;
+  async sendLocalMediaMessage(
+    jid: string,
+    input: { filePath: string; caption?: string },
+  ): Promise<{ message: ChatMessage; conversation: Conversation }> {
+    const conv = this.repo.getConversation(jid);
+    if (!conv) throw new Error('Percakapan tidak ditemukan.');
+    if (!this.localFiles) throw new Error('Layanan file lokal belum tersedia.');
 
-    const message = this.repo.insertMessage({
-      wa_message_id: waMsgId,
-      conversation_jid: jid,
-      sender: 'supervisor',
-      content: displayContent,
-      media_type: mediaType,
-      media_name: meta.name,
-      media_mime: meta.mimeType,
-      media_drive_id: meta.id,
+    const file = this.localFiles.readFileForSend(input.filePath);
+    return this.deliverSupervisorMedia(jid, {
+      buffer: file.buffer,
+      fileName: file.fileName,
+      mimeType: file.mimeType,
+      mediaType: file.mediaType,
+      caption: input.caption,
+      mediaLocalPath: file.resolvedPath,
     });
+  }
 
-    const settings = this.repo.getSettings();
-    if (settings.auto_pause_on_human_reply === 'true' && conv.ai_mode === 'auto') {
-      this.repo.updateConversationMode(jid, { ai_mode: 'hybrid' });
+  async sendUploadedMediaMessage(
+    jid: string,
+    input: { buffer: Buffer; fileName: string; mimeType?: string; caption?: string },
+  ): Promise<{ message: ChatMessage; conversation: Conversation }> {
+    const conv = this.repo.getConversation(jid);
+    if (!conv) throw new Error('Percakapan tidak ditemukan.');
+    const maxBytes = 50 * 1024 * 1024;
+    if (input.buffer.byteLength > maxBytes) {
+      throw new Error('Ukuran file melebihi batas 50 MB untuk dikirim via WhatsApp.');
     }
 
-    const updatedConv = this.repo.getConversation(jid)!;
-    this.emit('message:new', { jid, message });
-    this.emit('chat:updated', { conversation: updatedConv });
+    const mimeType = input.mimeType?.trim() || detectLocalMimeType(input.fileName);
+    const mediaType: MediaType = classifyMediaType(mimeType, input.fileName);
+    let savedPreviewPath: string | null = null;
+    if (mediaType === 'image' && this.localFiles) {
+      savedPreviewPath = this.localFiles.saveUploadedImageCopy(input.fileName, input.buffer);
+    }
 
-    return { message, conversation: updatedConv };
+    return this.deliverSupervisorMedia(jid, {
+      buffer: input.buffer,
+      fileName: input.fileName,
+      mimeType,
+      mediaType,
+      caption: input.caption,
+      mediaLocalPath: savedPreviewPath,
+    });
   }
 
   handleExternalHumanEcho(jid: string, waMessageId: string | null, text: string) {

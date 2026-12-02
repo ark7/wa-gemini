@@ -1,31 +1,41 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import type { Server as SocketServer } from 'socket.io';
 import type { AppRepository } from '../db/repositories.js';
-import type { GoogleDriveService } from '../services/gdrive.js';
+import {
+  parseGoogleOAuthClientJson,
+  type GoogleDriveService,
+} from '../services/gdrive.js';
 import type { WorkspaceSyncService } from '../services/workspaceSync.js';
 
 export function createGDriveRouter(
   repo: AppRepository,
   drive: GoogleDriveService,
   sync: WorkspaceSyncService,
+  io?: SocketServer,
 ) {
   const router = Router();
 
   const buildStatus = () => {
     const s = repo.getMaskedSettings();
-    const authReady =
-      s.gdrive_auth_mode === 'oauth' ? s.gdrive_oauth_connected : s.gdrive_service_account_set;
+    const oauthMeta = drive.getOAuthClientMeta();
+    const authReady = s.gdrive_oauth_connected;
     const configured = Boolean(authReady && s.gdrive_root_folder_id?.trim());
     return {
       configured,
       authReady,
-      authMode: s.gdrive_auth_mode,
+      authMode: 'oauth' as const,
       serviceAccountSet: s.gdrive_service_account_set,
       serviceAccountEmail: s.gdrive_service_account_email,
-      oauthClientId: s.gdrive_oauth_client_id,
-      oauthClientSecretSet: s.gdrive_oauth_client_secret_set,
-      oauthClientSecretMasked: s.gdrive_oauth_client_secret_masked,
+      oauthClientId: oauthMeta.clientId,
+      oauthClientSecretSet: oauthMeta.clientSecretSet,
+      oauthClientSecretMasked: oauthMeta.source === 'custom' ? s.gdrive_oauth_client_secret_masked : '',
+      oauthBundled: oauthMeta.bundled,
+      oauthSource: oauthMeta.source,
       oauthConnected: s.gdrive_oauth_connected,
+      oauthEmail: s.gdrive_oauth_email,
+      oauthName: s.gdrive_oauth_name,
+      oauthPicture: s.gdrive_oauth_picture,
       rootFolderId: s.gdrive_root_folder_id,
       mediaFolderId: s.gdrive_media_folder_id,
       mediaFolderName: s.gdrive_media_folder_name,
@@ -42,8 +52,6 @@ export function createGDriveRouter(
 
   const configSchema = z.object({
     device_name: z.string().optional(),
-    gdrive_auth_mode: z.enum(['service_account', 'oauth']).optional(),
-    gdrive_service_account_json: z.string().optional(),
     gdrive_oauth_client_id: z.string().optional(),
     gdrive_oauth_client_secret: z.string().optional(),
     gdrive_root_folder_id: z.string().optional(),
@@ -59,37 +67,61 @@ export function createGDriveRouter(
       return;
     }
 
-    const patch: Record<string, string | undefined> = { ...parsed.data };
-    if (patch.gdrive_service_account_json && patch.gdrive_service_account_json.trim()) {
-      try {
-        JSON.parse(patch.gdrive_service_account_json);
-      } catch {
-        res.status(400).json({ error: 'Format Service Account JSON tidak valid.' });
-        return;
-      }
-    }
-
-    repo.updateSettings(patch);
+    repo.updateSettings({
+      ...parsed.data,
+      gdrive_auth_mode: 'oauth',
+    });
     drive.clearTokenCache();
-    res.json(buildStatus());
+    const status = buildStatus();
+    io?.emit('gdrive:updated', status);
+    res.json(status);
+  });
+
+  const importJsonSchema = z.object({
+    jsonText: z.string().min(1, 'Isi file JSON tidak boleh kosong'),
+  });
+
+  router.post('/oauth/import-json', (req, res) => {
+    const parsed = importJsonSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'File JSON OAuth tidak valid' });
+      return;
+    }
+    try {
+      const { clientId, clientSecret } = parseGoogleOAuthClientJson(parsed.data.jsonText);
+      repo.updateSettings({
+        gdrive_auth_mode: 'oauth',
+        gdrive_oauth_client_id: clientId,
+        gdrive_oauth_client_secret: clientSecret,
+      });
+      drive.clearTokenCache();
+      const status = buildStatus();
+      io?.emit('gdrive:updated', status);
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal membaca file JSON OAuth Client',
+      });
+    }
   });
 
   router.get('/oauth/url', (req, res) => {
     try {
       const origin = `${req.protocol}://${req.get('host')}`;
       const redirectUri = `${origin}/api/gdrive/oauth/callback`;
-      const url = drive.getOAuthConsentUrl(redirectUri);
-      res.json({ url, redirectUri });
+      const { url, state } = drive.getOAuthConsentUrl(redirectUri);
+      res.json({ url, redirectUri, state });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat URL OAuth' });
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat URL Google Sign-In' });
     }
   });
 
   router.get('/oauth/callback', async (req, res) => {
     const code = String(req.query.code || '');
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
     const errParam = String(req.query.error || '');
     if (errParam) {
-      res.status(400).send(`<h2>Otorisasi Google Drive dibatalkan: ${errParam}</h2>`);
+      res.status(400).send(`<h2>Google Sign-In dibatalkan: ${errParam}</h2>`);
       return;
     }
     if (!code) {
@@ -100,33 +132,65 @@ export function createGDriveRouter(
     try {
       const origin = `${req.protocol}://${req.get('host')}`;
       const redirectUri = `${origin}/api/gdrive/oauth/callback`;
-      await drive.exchangeOAuthCode(code, redirectUri);
-      res.send(`<!doctype html><html><body style="font-family:sans-serif;padding:32px;text-align:center;">
-        <h2 style="color:#059669;">Google Drive Workspace Terhubung!</h2>
-        <p>Anda dapat menutup tab ini dan kembali ke WA-Gemini, atau tunggu sebentar...</p>
-        <script>setTimeout(() => { window.location.href = '/?gdrive=connected'; }, 1200);</script>
+      const result = await drive.exchangeOAuthCode(code, redirectUri, state);
+      const status = buildStatus();
+      io?.emit('gdrive:updated', status);
+      const emailLabel = result.email ? ` (${result.email})` : '';
+      res.send(`<!doctype html><html><body style="font-family:system-ui,sans-serif;padding:40px;text-align:center;color:#0f172a;">
+        <div style="max-width:420px;margin:0 auto;border:1px solid #e2e8f0;border-radius:16px;padding:28px;">
+          <h2 style="color:#059669;margin-top:0;">Google Sign-In Berhasil!</h2>
+          <p style="font-size:14px;color:#475569;">Akun Google Drive Workspace${emailLabel} kini terhubung dengan WA-Gemini.</p>
+          <p style="font-size:12px;color:#64748b;">Tab ini dapat ditutup atau otomatis kembali ke aplikasi...</p>
+        </div>
+        <script>
+          setTimeout(() => {
+            try { window.close(); } catch {}
+            window.location.href = '/?gdrive=connected';
+          }, 1200);
+        </script>
       </body></html>`);
     } catch (err) {
       res
-        .status(500)
+        .status(400)
         .send(
-          `<h2>Gagal menghubungkan Google Drive</h2><p>${
+          `<h2>Gagal menghubungkan Google Sign-In</h2><p>${
             err instanceof Error ? err.message : 'Unknown error'
           }</p>`,
         );
     }
   });
 
-  router.post('/oauth/disconnect', (_req, res) => {
-    repo.updateSettings({ gdrive_oauth_refresh_token: '' });
-    drive.clearTokenCache();
-    res.json(buildStatus());
+  router.post('/oauth/disconnect', async (_req, res) => {
+    await drive.revokeAndDisconnect();
+    const status = buildStatus();
+    io?.emit('gdrive:updated', status);
+    res.json(status);
+  });
+
+  router.post('/create-root', async (req, res) => {
+    try {
+      const folderName =
+        typeof req.body?.name === 'string' && req.body.name.trim()
+          ? req.body.name.trim()
+          : 'WA-Gemini-Workspace';
+      await drive.createWorkspaceRootFolder(folderName);
+      const folders = await sync.initializeWorkspaceFolders();
+      const status = buildStatus();
+      io?.emit('gdrive:updated', status);
+      res.json({ ok: true, folders, status });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal membuat folder Workspace otomatis',
+      });
+    }
   });
 
   router.post('/init', async (_req, res) => {
     try {
       const folders = await sync.initializeWorkspaceFolders();
-      res.json({ ok: true, folders, status: buildStatus() });
+      const status = buildStatus();
+      io?.emit('gdrive:updated', status);
+      res.json({ ok: true, folders, status });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal inisialisasi folder' });
     }

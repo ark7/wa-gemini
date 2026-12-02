@@ -81,6 +81,7 @@ export function App() {
     socket.on('chat:updated', bump);
     socket.on('draft:new', bump);
     socket.on('contacts:updated', bump);
+    socket.on('gdrive:updated', bump);
 
     return () => {
       socket.off('wa:status');
@@ -90,6 +91,7 @@ export function App() {
       socket.off('chat:updated', bump);
       socket.off('draft:new', bump);
       socket.off('contacts:updated', bump);
+      socket.off('gdrive:updated', bump);
     };
   }, [refreshGlobal]);
 

@@ -205,23 +205,44 @@ export function DriveMediaPanel({
   const fileTooBig = selectedFileBytes > 50 * 1024 * 1024;
 
   if (!loading && status && !status.authReady) {
+    const canQuickSignIn = Boolean(status.oauthClientId || status.oauthBundled);
     return (
       <div className="flex flex-1 flex-col items-center justify-center p-5 text-center">
         <HardDrive className="mb-3 h-10 w-10 text-slate-300" />
-        <h4 className="text-sm font-semibold text-slate-800">Google Drive Belum Terhubung</h4>
+        <h4 className="text-sm font-semibold text-slate-800">Google Drive Belum Login</h4>
         <p className="mt-1 text-xs text-slate-500">
-          Hubungkan Service Account atau OAuth Google Drive di menu Setup untuk mengambil media promosi
-          langsung dari sini.
+          {canQuickSignIn
+            ? 'Login dengan akun Google Workspace Anda untuk mengambil brosur, gambar, video, dan PDF langsung dari sini.'
+            : 'Hubungkan akun Google melalui Google Sign-In di menu Setup & Update untuk mengakses media Drive.'}
         </p>
-        {onOpenSetup && (
-          <button
-            type="button"
-            onClick={onOpenSetup}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700"
-          >
-            <Settings className="h-3.5 w-3.5" /> Buka Setup Google Drive
-          </button>
-        )}
+        <div className="mt-4 flex flex-col gap-2">
+          {canQuickSignIn && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await api.getGDriveOAuthUrl();
+                  window.open(res.url, '_blank', 'noopener,noreferrer');
+                  setNotice('Jendela Google Sign-In dibuka. Selesaikan login di browser.');
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Gagal membuka Google Sign-In');
+                }
+              }}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-xs hover:bg-slate-50"
+            >
+              Sign in with Google
+            </button>
+          )}
+          {onOpenSetup && (
+            <button
+              type="button"
+              onClick={onOpenSetup}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700"
+            >
+              <Settings className="h-3.5 w-3.5" /> Buka Setup Google Drive
+            </button>
+          )}
+        </div>
       </div>
     );
   }

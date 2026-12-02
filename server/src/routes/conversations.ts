@@ -1,7 +1,13 @@
 import { Router } from 'express';
+import multer from 'multer';
 import { z } from 'zod';
 import type { AppRepository } from '../db/repositories.js';
 import type { OrchestratorService } from '../services/orchestrator.js';
+
+const mediaUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024 },
+});
 
 export function createConversationsRouter(
   repo: AppRepository,
@@ -127,6 +133,52 @@ export function createConversationsRouter(
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Gagal mengirim media dari Google Drive',
+      });
+    }
+  });
+
+  const sendLocalMediaSchema = z.object({
+    filePath: z.string().min(1, 'Path file lokal wajib diisi'),
+    caption: z.string().optional(),
+  });
+
+  router.post('/:jid/send-local-media', async (req, res) => {
+    const jid = decodeURIComponent(req.params.jid);
+    const parsed = sendLocalMediaSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Payload media lokal tidak valid' });
+      return;
+    }
+    try {
+      const result = await orchestrator.sendLocalMediaMessage(jid, parsed.data);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengirim media dari perangkat lokal',
+      });
+    }
+  });
+
+  router.post('/:jid/send-upload-media', mediaUpload.single('file'), async (req, res) => {
+    const rawJid = Array.isArray(req.params.jid) ? req.params.jid[0] : req.params.jid;
+    const jid = decodeURIComponent(String(rawJid || ''));
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'File lampiran wajib dipilih.' });
+      return;
+    }
+    const caption = typeof req.body?.caption === 'string' ? req.body.caption : undefined;
+    try {
+      const result = await orchestrator.sendUploadedMediaMessage(jid, {
+        buffer: file.buffer,
+        fileName: file.originalname || 'attachment',
+        mimeType: file.mimetype,
+        caption,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengirim file lampiran',
       });
     }
   });

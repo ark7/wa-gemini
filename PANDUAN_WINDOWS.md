@@ -42,16 +42,19 @@ Jika menjalankan langsung dari source code GitHub (`git clone`):
 
 ---
 
-## Setup Google Drive Workspace & Folder Media Sales
+## Setup Google Drive Workspace (Google Sign-In) & Folder Media Sales
 
-Koneksi berjalan langsung via Google Drive API dari menu **`Setup & Update` → `Google Drive Workspace`**:
+Koneksi berjalan langsung via **Google Sign-In (OAuth 2.0 + PKCE)** dari menu **`Setup & Update` → `Google Drive Workspace`**:
 
-1. Buat folder di Google Drive Workspace (mis. `WA-Gemini-Workspace`) dan salin **Folder ID** dari URL.
-2. Pilih autentikasi:
-   - **Service Account JSON (Direkomendasikan untuk Tim CS)**: buat key JSON di Google Cloud Console (Google Drive API aktif), share folder Drive ke `client_email` Service Account sebagai **Content Manager / Editor**, lalu upload file `.json`-nya.
-   - **OAuth 2.0 Login**: masukkan `OAuth Client ID` & `Client Secret` (Redirect URI: `http://localhost:3001/api/gdrive/oauth/callback`), lalu hubungkan akun Google Workspace.
-3. Klik **"Simpan & Inisialisasi Folder Workspace"** → otomatis membuat subfolder `Knowledge-RAG/`, `Personas-Samples/`, `Backups/`, `Chat-Archives/`, dan `Media-Sales/`.
-4. Pilih **Folder Default Media Sales** agar tim CS dapat langsung mengirim gambar, video, PDF, atau dokumen dari panel samping **Media Drive** di Inbox Chat.
+1. **Siapkan OAuth Client ID (Sekali Saja)**:
+   - Di Google Cloud Console, aktifkan **Google Drive API** dan buat **OAuth Client ID** (tambahkan Authorized Redirect URI `http://localhost:3001/api/gdrive/oauth/callback`), lalu unduh file `client_secret_*.json`.
+   - Di menu **`Setup & Update` → `Google Drive Workspace`**, buka bagian *Pengaturan OAuth Client* dan klik **Import `client_secret.json`** (atau isi `OAuth Client ID` manual).
+2. **Sign in with Google**:
+   - Klik tombol **`Sign in with Google`** lalu pilih akun Google Workspace Anda dan izinkan akses Drive.
+3. **Buat atau Pilih Folder Workspace**:
+   - Klik **`Buat Otomatis`** untuk membuat folder `WA-Gemini-Workspace` beserta 5 subfolder (`Knowledge-RAG/`, `Personas-Samples/`, `Backups/`, `Chat-Archives/`, dan `Media-Sales/`), atau tempel ID Shared Drive tim lalu klik **Simpan & Inisialisasi Folder Workspace**.
+4. **Set Folder Default Media Sales**:
+   - Pilih folder media promosi tim Anda agar CS dapat langsung mengirim gambar, video, PDF, atau dokumen dari panel samping **Media Drive** di Inbox Chat.
 
 ---
 

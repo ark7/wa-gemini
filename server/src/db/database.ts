@@ -90,6 +90,7 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       media_name TEXT,
       media_mime TEXT,
       media_drive_id TEXT,
+      media_local_path TEXT,
       created_at INTEGER NOT NULL,
       FOREIGN KEY (conversation_jid) REFERENCES conversations(jid) ON DELETE CASCADE
     );
@@ -209,7 +210,7 @@ export function createDatabase(dbPath?: string): DatabaseSync {
 
   const msgCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
   const existingMsgCols = new Set(msgCols.map((c) => c.name));
-  for (const col of ['media_type', 'media_name', 'media_mime', 'media_drive_id']) {
+  for (const col of ['media_type', 'media_name', 'media_mime', 'media_drive_id', 'media_local_path']) {
     if (!existingMsgCols.has(col)) {
       db.exec(`ALTER TABLE messages ADD COLUMN ${col} TEXT`);
     }
@@ -244,17 +245,23 @@ function seedDefaults(db: DatabaseSync) {
     closing_cta:
       'Tanyakan kebutuhan atau paket yang diinginkan lalu arahkan konfirmasi pesanan & metode pembayaran.',
     device_name: os.hostname() || 'CS-PC',
-    gdrive_auth_mode: 'service_account',
+    gdrive_auth_mode: 'oauth',
     gdrive_service_account_json: '',
     gdrive_oauth_client_id: '',
     gdrive_oauth_client_secret: '',
     gdrive_oauth_refresh_token: '',
+    gdrive_oauth_email: '',
+    gdrive_oauth_name: '',
+    gdrive_oauth_picture: '',
     gdrive_root_folder_id: '',
     gdrive_media_folder_id: '',
     gdrive_media_folder_name: '',
     gdrive_auto_sync_hours: '0',
     gdrive_last_sync_at: '',
     gdrive_last_sync_summary: '',
+    local_media_last_dir: '',
+    local_media_recent_dirs: '[]',
+    local_media_pinned_dir: '',
     repo_url: 'https://github.com/ark7/wa-gemini',
     repo_branch: 'main',
     repo_token: process.env.GITHUB_TOKEN || '',
@@ -265,9 +272,10 @@ function seedDefaults(db: DatabaseSync) {
     insertSetting.run(k, v);
   }
 
-  // Migrate legacy antigravity CLI settings to 9Router
+  // Migrate legacy antigravity CLI settings to 9Router & legacy Drive mode to Google Sign-In
   db.prepare("UPDATE settings SET value = 'ninerouter' WHERE key = 'llm_provider' AND value = 'antigravity'").run();
   db.prepare("DELETE FROM settings WHERE key IN ('antigravity_model', 'antigravity_bin')").run();
+  db.prepare("UPDATE settings SET value = 'oauth' WHERE key = 'gdrive_auth_mode' AND value = 'service_account'").run();
 
   const now = Date.now();
   const defaultTags = [

@@ -11,6 +11,7 @@ import type {
   KbDocument,
   LeadStage,
   LlmProvider,
+  LocalBrowseResult,
   MaskedSettings,
   MediaType,
   Persona,
@@ -108,6 +109,48 @@ export const api = {
       `/api/conversations/${encodeURIComponent(jid)}/send-drive-media`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+
+  sendLocalMedia: (jid: string, body: { filePath: string; caption?: string }) =>
+    request<{ message: ChatMessage; conversation: Conversation }>(
+      `/api/conversations/${encodeURIComponent(jid)}/send-local-media`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  sendUploadMedia: (jid: string, file: File, caption?: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (caption?.trim()) {
+      form.append('caption', caption.trim());
+    }
+    return request<{ message: ChatMessage; conversation: Conversation }>(
+      `/api/conversations/${encodeURIComponent(jid)}/send-upload-media`,
+      { method: 'POST', body: form },
+    );
+  },
+
+  // Local Device Files
+  browseLocalFiles: (params?: {
+    path?: string;
+    q?: string;
+    type?: 'all' | MediaType;
+    showHidden?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.path) qs.set('path', params.path);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.type) qs.set('type', params.type);
+    if (params?.showHidden) qs.set('showHidden', 'true');
+    const queryStr = qs.toString();
+    return request<LocalBrowseResult>(
+      `/api/local-files/browse${queryStr ? `?${queryStr}` : ''}`,
+    );
+  },
+
+  updateLocalFilePreferences: (body: { pinnedDir?: string; lastDir?: string }) =>
+    request<{ pinnedDir: string; lastDir: string }>('/api/local-files/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
 
   markAnswered: (jid: string) =>
     request<{ conversation: Conversation }>(
@@ -323,9 +366,20 @@ export const api = {
     if (params?.type) qs.set('type', params.type);
     return request<DriveBrowseResult>(`/api/gdrive/browse?${qs.toString()}`);
   },
-  getGDriveOAuthUrl: () => request<{ url: string; redirectUri: string }>('/api/gdrive/oauth/url'),
+  getGDriveOAuthUrl: () =>
+    request<{ url: string; redirectUri: string; state: string }>('/api/gdrive/oauth/url'),
+  importGDriveOAuthJson: (jsonText: string) =>
+    request<GDriveStatus>('/api/gdrive/oauth/import-json', {
+      method: 'POST',
+      body: JSON.stringify({ jsonText }),
+    }),
   disconnectGDriveOAuth: () =>
     request<GDriveStatus>('/api/gdrive/oauth/disconnect', { method: 'POST' }),
+  createGDriveRootWorkspace: (name?: string) =>
+    request<{ ok: boolean; folders: Record<string, { id: string; name: string }>; status: GDriveStatus }>(
+      '/api/gdrive/create-root',
+      { method: 'POST', body: JSON.stringify({ name }) },
+    ),
   initGDriveWorkspace: () =>
     request<{ ok: boolean; folders: Record<string, { id: string; name: string }>; status: GDriveStatus }>(
       '/api/gdrive/init',
