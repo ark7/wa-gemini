@@ -1,5 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { runInTransaction } from './database.js';
 import type {
   AiMode,
@@ -7,12 +7,25 @@ import type {
   AppSettings,
   ChatMessage,
   Conversation,
+  ConversationPagination,
+  ConversationSort,
+  ConversationTab,
   DocumentCategory,
   DraftMessage,
+  KbAuthConfig,
+  KbAuthType,
   KbChunk,
   KbDocument,
+  KbFileType,
+  KbHttpMethod,
+  KbKeyValue,
+  KbSource,
+  KbSourceType,
+  KbWebhookMode,
   LeadStage,
+  MaskedKbSource,
   MaskedSettings,
+  MessagePagination,
   MessageSender,
   Persona,
   RagSourceRef,
@@ -23,6 +36,10 @@ import type {
   TrainingSample,
 } from '../types.js';
 
+export function isLidJid(jid: string | null | undefined): boolean {
+  return Boolean(jid && jid.trim().endsWith('@lid'));
+}
+
 export function normalizeWhatsAppPhone(raw: string): string {
   let digits = raw.replace(/\D/g, '');
   if (digits.startsWith('00')) {
@@ -30,6 +47,8 @@ export function normalizeWhatsAppPhone(raw: string): string {
   }
   if (digits.startsWith('0')) {
     digits = `62${digits.slice(1)}`;
+  } else if (digits.startsWith('8') && digits.length >= 8 && digits.length <= 13) {
+    digits = `62${digits}`;
   }
   if (digits.length < 8 || digits.length > 16) {
     throw new Error(
@@ -39,12 +58,88 @@ export function normalizeWhatsAppPhone(raw: string): string {
   return digits;
 }
 
+export function tryNormalizeWhatsAppPhone(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    return normalizeWhatsAppPhone(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function isNumericPlaceholderName(
+  name: string | null | undefined,
+  phone?: string | null,
+): boolean {
+  const trimmed = (name || '').trim();
+  if (!trimmed) return true;
+  if (phone && trimmed === phone.trim()) return true;
+  return /^\+?[\d\s\-()]+$/.test(trimmed);
+}
+
 export function phoneToWaJid(phoneOrJid: string): string {
   const trimmed = phoneOrJid.trim();
   if (trimmed.includes('@')) {
     return trimmed;
   }
   return `${normalizeWhatsAppPhone(trimmed)}@s.whatsapp.net`;
+}
+
+export const WA_LABEL_PALETTE: readonly string[] = [
+  '#FF9485', // 0
+  '#64C4FF', // 1
+  '#FFD429', // 2
+  '#DFAEF0', // 3
+  '#99B6C1', // 4
+  '#55CCB3', // 5
+  '#FF9DFF', // 6
+  '#D3A91D', // 7
+  '#6D7CCE', // 8
+  '#D7E752', // 9
+  '#00D0E2', // 10
+  '#FFC5C7', // 11
+  '#93CEAC', // 12
+  '#F74848', // 13
+  '#00A0F2', // 14
+  '#83E422', // 15
+  '#FFAF04', // 16
+  '#B5EBFF', // 17
+  '#9BA6FF', // 18
+  '#9368CF', // 19
+];
+
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const m = /^#?([0-9a-fA-F]{6})$/.exec((hex || '').trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+export function hexToWaLabelColorIndex(hex: string): number {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return 0;
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < WA_LABEL_PALETTE.length; i += 1) {
+    const ref = parseHexRgb(WA_LABEL_PALETTE[i])!;
+    const dist =
+      (rgb[0] - ref[0]) * (rgb[0] - ref[0]) +
+      (rgb[1] - ref[1]) * (rgb[1] - ref[1]) +
+      (rgb[2] - ref[2]) * (rgb[2] - ref[2]);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+export function waLabelColorIndexToHex(index: number | null | undefined): string {
+  if (typeof index !== 'number' || !Number.isFinite(index)) {
+    return WA_LABEL_PALETTE[0];
+  }
+  const normalized = ((Math.trunc(index) % WA_LABEL_PALETTE.length) + WA_LABEL_PALETTE.length) % WA_LABEL_PALETTE.length;
+  return WA_LABEL_PALETTE[normalized];
 }
 
 export function maskSecret(value: string): string {
@@ -127,16 +222,186 @@ export class AppRepository {
     return this.db.prepare('SELECT * FROM tags ORDER BY name ASC').all() as unknown as Tag[];
   }
 
-  createTag(name: string, color: string): Tag {
+  getTag(id: string): Tag | null {
+    const row = this.db.prepare('SELECT * FROM tags WHERE id = ?').get(id) as unknown as
+      | Tag
+      | undefined;
+    return row || null;
+  }
+
+  getTagByWaLabelId(waLabelId: string): Tag | null {
+    const row = this.db.prepare('SELECT * FROM tags WHERE wa_label_id = ?').get(waLabelId) as unknown as
+      | Tag
+      | undefined;
+    return row || null;
+  }
+
+  getTagByName(name: string): Tag | null {
+    const row = this.db
+      .prepare('SELECT * FROM tags WHERE LOWER(name) = LOWER(?) LIMIT 1')
+      .get(name.trim()) as unknown as Tag | undefined;
+    return row || null;
+  }
+
+  allocateNextWaLabelId(): string {
+    const rows = this.db
+      .prepare('SELECT wa_label_id FROM tags WHERE wa_label_id IS NOT NULL')
+      .all() as Array<{ wa_label_id: string }>;
+    // Reserve predefined WhatsApp label IDs 1..5 unless explicitly imported from WA
+    let maxNum = 5;
+    for (const r of rows) {
+      const n = Number.parseInt(String(r.wa_label_id), 10);
+      if (Number.isFinite(n) && String(n) === String(r.wa_label_id).trim() && n > maxNum) {
+        maxNum = n;
+      }
+    }
+    return String(maxNum + 1);
+  }
+
+  createTag(
+    name: string,
+    color: string,
+    opts?: {
+      wa_label_id?: string | null;
+      wa_color_index?: number | null;
+      wa_synced?: number;
+      wa_sync_error?: string;
+    },
+  ): Tag {
     const id = randomUUID();
     const created_at = Date.now();
-    this.db.prepare('INSERT INTO tags (id, name, color, created_at) VALUES (?, ?, ?, ?)').run(
-      id,
-      name.trim(),
-      color || '#059669',
-      created_at,
-    );
-    return { id, name: name.trim(), color: color || '#059669', created_at };
+    const cleanName = name.trim();
+    const cleanColor = color || '#059669';
+    const waColorIndex = opts?.wa_color_index ?? hexToWaLabelColorIndex(cleanColor);
+    const waLabelId = opts?.wa_label_id ?? null;
+    const waSynced = opts?.wa_synced ?? 0;
+    const waSyncError = opts?.wa_sync_error ?? '';
+
+    this.db
+      .prepare(
+        `INSERT INTO tags (id, name, color, created_at, wa_label_id, wa_color_index, wa_synced, wa_sync_error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, cleanName, cleanColor, created_at, waLabelId, waColorIndex, waSynced, waSyncError);
+
+    return this.getTag(id)!;
+  }
+
+  updateTag(
+    id: string,
+    patch: {
+      name?: string;
+      color?: string;
+      wa_label_id?: string | null;
+      wa_color_index?: number | null;
+      wa_synced?: number;
+      wa_sync_error?: string;
+    },
+  ): Tag | null {
+    const existing = this.getTag(id);
+    if (!existing) return null;
+
+    const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
+    const nextColor = patch.color !== undefined ? patch.color : existing.color;
+    const nextWaColorIdx =
+      patch.wa_color_index !== undefined
+        ? patch.wa_color_index
+        : patch.color !== undefined
+          ? hexToWaLabelColorIndex(nextColor)
+          : existing.wa_color_index ?? hexToWaLabelColorIndex(nextColor);
+    const nextWaLabelId =
+      patch.wa_label_id !== undefined ? patch.wa_label_id : existing.wa_label_id ?? null;
+    const nextWaSynced =
+      patch.wa_synced !== undefined ? patch.wa_synced : existing.wa_synced ?? 0;
+    const nextWaSyncError =
+      patch.wa_sync_error !== undefined ? patch.wa_sync_error : existing.wa_sync_error ?? '';
+
+    this.db
+      .prepare(
+        `UPDATE tags SET
+          name = ?,
+          color = ?,
+          wa_label_id = ?,
+          wa_color_index = ?,
+          wa_synced = ?,
+          wa_sync_error = ?
+         WHERE id = ?`,
+      )
+      .run(nextName, nextColor, nextWaLabelId, nextWaColorIdx, nextWaSynced, nextWaSyncError, id);
+
+    return this.getTag(id);
+  }
+
+  markTagSyncState(
+    id: string,
+    state: { wa_label_id?: string | null; wa_color_index?: number; wa_synced: boolean; error?: string },
+  ): Tag | null {
+    return this.updateTag(id, {
+      ...(state.wa_label_id !== undefined ? { wa_label_id: state.wa_label_id } : {}),
+      ...(state.wa_color_index !== undefined ? { wa_color_index: state.wa_color_index } : {}),
+      wa_synced: state.wa_synced ? 1 : 0,
+      wa_sync_error: state.error ?? '',
+    });
+  }
+
+  listUnsyncedTags(): Tag[] {
+    return this.db
+      .prepare('SELECT * FROM tags WHERE COALESCE(wa_synced, 0) = 0 ORDER BY created_at ASC')
+      .all() as unknown as Tag[];
+  }
+
+  upsertTagFromWaLabel(input: {
+    waLabelId: string;
+    name?: string | null;
+    colorIndex?: number | null;
+    deleted?: boolean | null;
+  }): Tag | null {
+    const waLabelId = String(input.waLabelId || '').trim();
+    if (!waLabelId) return null;
+
+    const byWaId = this.getTagByWaLabelId(waLabelId);
+    if (input.deleted) {
+      if (byWaId) {
+        this.deleteTag(byWaId.id);
+      }
+      return null;
+    }
+
+    const cleanName = (input.name || '').trim();
+    const colorIdx =
+      typeof input.colorIndex === 'number' && Number.isFinite(input.colorIndex)
+        ? input.colorIndex
+        : byWaId?.wa_color_index ?? 0;
+    const hexColor = waLabelColorIndexToHex(colorIdx);
+
+    if (byWaId) {
+      return this.updateTag(byWaId.id, {
+        name: cleanName || byWaId.name,
+        color: input.colorIndex !== undefined && input.colorIndex !== null ? hexColor : byWaId.color,
+        wa_color_index: colorIdx,
+        wa_synced: 1,
+        wa_sync_error: '',
+      });
+    }
+
+    if (!cleanName) return null;
+
+    const byName = this.getTagByName(cleanName);
+    if (byName) {
+      return this.updateTag(byName.id, {
+        wa_label_id: waLabelId,
+        wa_color_index: colorIdx,
+        wa_synced: 1,
+        wa_sync_error: '',
+      });
+    }
+
+    return this.createTag(cleanName, hexColor, {
+      wa_label_id: waLabelId,
+      wa_color_index: colorIdx,
+      wa_synced: 1,
+      wa_sync_error: '',
+    });
   }
 
   deleteTag(id: string): void {
@@ -166,6 +431,105 @@ export class AppRepository {
       }
     });
     return this.getTagsForConversation(jid);
+  }
+
+  setConversationTagsWithDiff(
+    jid: string,
+    tagIds: string[],
+  ): { tags: Tag[]; addedTags: Tag[]; removedTags: Tag[] } {
+    const before = this.getTagsForConversation(jid);
+    const beforeById = new Map(before.map((t) => [t.id, t]));
+    const after = this.setConversationTags(jid, tagIds);
+    const afterById = new Map(after.map((t) => [t.id, t]));
+
+    const addedTags = after.filter((t) => !beforeById.has(t.id));
+    const removedTags = before.filter((t) => !afterById.has(t.id));
+    return { tags: after, addedTags, removedTags };
+  }
+
+  applyWaChatLabelAssociation(
+    chatJid: string,
+    waLabelId: string,
+    action: 'add' | 'remove',
+  ): boolean {
+    const cleanJid = chatJid?.trim();
+    const cleanLabelId = String(waLabelId || '').trim();
+    if (!cleanJid || !cleanLabelId) return false;
+
+    const tag = this.getTagByWaLabelId(cleanLabelId);
+    if (!tag) return false;
+
+    const targets = new Set<string>([cleanJid]);
+    if (isLidJid(cleanJid)) {
+      const linked = this.resolveLinkedPhoneByLid(cleanJid);
+      if (linked?.pnJid) targets.add(linked.pnJid);
+    } else if (cleanJid.endsWith('@s.whatsapp.net')) {
+      const linkedLid = this.resolveLinkedLidByPn(cleanJid);
+      if (linkedLid) targets.add(linkedLid);
+    }
+
+    let changed = false;
+    const ins = this.db.prepare(
+      'INSERT OR IGNORE INTO conversation_tags (conversation_jid, tag_id) VALUES (?, ?)',
+    );
+    const del = this.db.prepare(
+      'DELETE FROM conversation_tags WHERE conversation_jid = ? AND tag_id = ?',
+    );
+    const clearQueue = this.db.prepare(
+      'DELETE FROM wa_label_sync_queue WHERE conversation_jid = ? AND tag_id = ?',
+    );
+
+    for (const target of targets) {
+      if (!this.getConversation(target)) continue;
+      if (action === 'add') {
+        const res = ins.run(target, tag.id);
+        if (Number(res.changes || 0) > 0) changed = true;
+      } else {
+        const res = del.run(target, tag.id);
+        if (Number(res.changes || 0) > 0) changed = true;
+      }
+      clearQueue.run(target, tag.id);
+    }
+
+    return changed;
+  }
+
+  enqueueWaLabelAssociation(jid: string, tagId: string, action: 'add' | 'remove'): void {
+    this.db
+      .prepare(
+        `INSERT INTO wa_label_sync_queue (conversation_jid, tag_id, action, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(conversation_jid, tag_id) DO UPDATE SET
+           action = excluded.action,
+           updated_at = excluded.updated_at`,
+      )
+      .run(jid, tagId, action, Date.now());
+  }
+
+  listPendingWaLabelAssociations(): Array<{
+    conversation_jid: string;
+    tag_id: string;
+    action: 'add' | 'remove';
+    updated_at: number;
+  }> {
+    return this.db
+      .prepare(
+        `SELECT conversation_jid, tag_id, action, updated_at
+         FROM wa_label_sync_queue
+         ORDER BY updated_at ASC`,
+      )
+      .all() as unknown as Array<{
+      conversation_jid: string;
+      tag_id: string;
+      action: 'add' | 'remove';
+      updated_at: number;
+    }>;
+  }
+
+  clearWaLabelAssociationQueue(jid: string, tagId: string): void {
+    this.db
+      .prepare('DELETE FROM wa_label_sync_queue WHERE conversation_jid = ? AND tag_id = ?')
+      .run(jid, tagId);
   }
 
   attachSuggestedTagsByName(jid: string, tagNames: string[]): Tag[] {
@@ -198,7 +562,16 @@ export class AppRepository {
     const byJid = new Map<string, Tag[]>();
     for (const row of tagRows) {
       const list = byJid.get(row.conversation_jid) || [];
-      list.push({ id: row.id, name: row.name, color: row.color, created_at: row.created_at });
+      list.push({
+        id: row.id,
+        name: row.name,
+        color: row.color,
+        created_at: row.created_at,
+        wa_label_id: row.wa_label_id ?? null,
+        wa_color_index: row.wa_color_index ?? null,
+        wa_synced: row.wa_synced ?? 0,
+        wa_sync_error: row.wa_sync_error ?? '',
+      });
       byJid.set(row.conversation_jid, list);
     }
 
@@ -213,17 +586,23 @@ export class AppRepository {
     return this.hydrateConversations([row])[0];
   }
 
-  listConversations(filters?: {
-    tab?: 'unanswered' | 'needs_supervisor' | 'auto' | 'all';
+  listConversationsPaginated(filters?: {
+    tab?: ConversationTab;
     stage?: string;
     tagId?: string;
+    tagIds?: string[];
     q?: string;
-  }): Conversation[] {
+    sort?: ConversationSort;
+    page?: number;
+    limit?: number;
+  }): { conversations: Conversation[]; pagination: ConversationPagination } {
     const conditions: string[] = [];
     const params: SQLInputValue[] = [];
 
     if (filters?.tab === 'unanswered') {
       conditions.push('c.is_unanswered = 1');
+    } else if (filters?.tab === 'responded') {
+      conditions.push('c.is_unanswered = 0');
     } else if (filters?.tab === 'needs_supervisor') {
       conditions.push('c.needs_supervisor = 1');
     } else if (filters?.tab === 'auto') {
@@ -235,32 +614,130 @@ export class AppRepository {
       params.push(filters.stage);
     }
 
-    if (filters?.tagId && filters.tagId !== 'all') {
-      conditions.push(
-        'EXISTS (SELECT 1 FROM conversation_tags ct WHERE ct.conversation_jid = c.jid AND ct.tag_id = ?)',
-      );
-      params.push(filters.tagId);
+    const rawTagIds =
+      filters?.tagIds && filters.tagIds.length > 0
+        ? filters.tagIds.map((t) => t.trim()).filter((t) => t && t !== 'all')
+        : filters?.tagId && filters.tagId !== 'all'
+          ? [filters.tagId.trim()]
+          : [];
+
+    if (rawTagIds.length > 0) {
+      const wantsUnlabeled = rawTagIds.includes('__unlabeled__');
+      const realTagIds = rawTagIds.filter((t) => t !== '__unlabeled__');
+      const tagOrParts: string[] = [];
+      if (wantsUnlabeled) {
+        tagOrParts.push(
+          'NOT EXISTS (SELECT 1 FROM conversation_tags ct WHERE ct.conversation_jid = c.jid)',
+        );
+      }
+      if (realTagIds.length > 0) {
+        const ph = realTagIds.map(() => '?').join(',');
+        tagOrParts.push(
+          `EXISTS (SELECT 1 FROM conversation_tags ct WHERE ct.conversation_jid = c.jid AND ct.tag_id IN (${ph}))`,
+        );
+        params.push(...realTagIds);
+      }
+      if (tagOrParts.length > 0) {
+        conditions.push(`(${tagOrParts.join(' OR ')})`);
+      }
     }
 
     if (filters?.q && filters.q.trim()) {
+      const qRaw = filters.q.trim();
+      const like = `%${qRaw.toLowerCase()}%`;
+      const cleanDigits = qRaw.replace(/\D/g, '');
+      const phoneAltLike =
+        cleanDigits.startsWith('0') && cleanDigits.length >= 3
+          ? `%62${cleanDigits.slice(1)}%`
+          : cleanDigits.length >= 4
+            ? `%${cleanDigits}%`
+            : like;
       conditions.push(
-        '(LOWER(c.name) LIKE ? OR LOWER(c.phone) LIKE ? OR LOWER(c.last_message_text) LIKE ? OR LOWER(c.lead_summary) LIKE ?)',
+        `(LOWER(c.name) LIKE ? OR LOWER(c.phone) LIKE ? OR LOWER(c.phone) LIKE ? OR LOWER(c.last_message_text) LIKE ? OR LOWER(c.lead_summary) LIKE ? OR EXISTS (SELECT 1 FROM conversation_tags ct JOIN tags t ON t.id = ct.tag_id WHERE ct.conversation_jid = c.jid AND LOWER(t.name) LIKE ?))`,
       );
-      const like = `%${filters.q.trim().toLowerCase()}%`;
-      params.push(like, like, like, like);
+      params.push(like, like, phoneAltLike, like, like, like);
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const orderBy =
-      filters?.tab === 'unanswered'
-        ? 'ORDER BY c.unanswered_since ASC, c.updated_at DESC'
-        : 'ORDER BY c.updated_at DESC';
+    const sortMode: ConversationSort = filters?.sort || 'auto';
+    let orderBy: string;
+    switch (sortMode) {
+      case 'latest':
+        orderBy = 'ORDER BY COALESCE(c.last_message_at, c.updated_at) DESC';
+        break;
+      case 'oldest_unanswered':
+        orderBy =
+          'ORDER BY c.is_unanswered DESC, COALESCE(c.unanswered_since, c.last_message_at, c.updated_at) ASC, COALESCE(c.last_message_at, c.updated_at) DESC';
+        break;
+      case 'priority':
+        orderBy = `ORDER BY CASE c.lead_stage
+          WHEN 'hot' THEN 1
+          WHEN 'negotiation' THEN 2
+          WHEN 'warm' THEN 3
+          WHEN 'new' THEN 4
+          WHEN 'cold' THEN 5
+          WHEN 'closed_won' THEN 6
+          WHEN 'closed_lost' THEN 7
+          ELSE 8
+        END ASC, COALESCE(c.last_message_at, c.updated_at) DESC`;
+        break;
+      case 'unread_desc':
+        orderBy =
+          'ORDER BY c.unread_count DESC, c.is_unanswered DESC, COALESCE(c.last_message_at, c.updated_at) DESC';
+        break;
+      case 'name_asc':
+        orderBy = 'ORDER BY LOWER(c.name) ASC, COALESCE(c.last_message_at, c.updated_at) DESC';
+        break;
+      case 'name_desc':
+        orderBy = 'ORDER BY LOWER(c.name) DESC, COALESCE(c.last_message_at, c.updated_at) DESC';
+        break;
+      case 'auto':
+      default:
+        orderBy =
+          filters?.tab === 'unanswered'
+            ? 'ORDER BY COALESCE(c.unanswered_since, c.last_message_at, c.updated_at) ASC, COALESCE(c.last_message_at, c.updated_at) DESC'
+            : 'ORDER BY COALESCE(c.last_message_at, c.updated_at) DESC';
+        break;
+    }
+
+    const total =
+      (
+        this.db
+          .prepare(`SELECT COUNT(*) as total FROM conversations c ${where}`)
+          .get(...params) as { total: number } | undefined
+      )?.total || 0;
+
+    const limit = Math.min(100, Math.max(1, Math.floor(filters?.limit || 25)));
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(Math.max(1, Math.floor(filters?.page || 1)), totalPages);
+    const offset = (page - 1) * limit;
 
     const rows = this.db
-      .prepare(`SELECT c.* FROM conversations c ${where} ${orderBy}`)
-      .all(...params) as unknown as Conversation[];
+      .prepare(`SELECT c.* FROM conversations c ${where} ${orderBy} LIMIT ? OFFSET ?`)
+      .all(...params, limit, offset) as unknown as Conversation[];
 
-    return this.hydrateConversations(rows);
+    return {
+      conversations: this.hydrateConversations(rows),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasPrev: page > 1,
+        hasNext: page < totalPages,
+      },
+    };
+  }
+
+  listConversations(filters?: {
+    tab?: ConversationTab;
+    stage?: string;
+    tagId?: string;
+    tagIds?: string[];
+    q?: string;
+    sort?: ConversationSort;
+  }): Conversation[] {
+    return this.listConversationsPaginated({ ...filters, page: 1, limit: 1000 }).conversations;
   }
 
   upsertConversationOnIncoming(input: {
@@ -529,17 +1006,294 @@ export class AppRepository {
   }
 
   listMessages(jid: string, limit = 100): ChatMessage[] {
+    return this.listMessagesPaginated(jid, { limit }).messages;
+  }
+
+  listMessagesPaginated(
+    jid: string,
+    options?: { limit?: number; beforeTimestamp?: number; beforeId?: string },
+  ): { messages: ChatMessage[]; pagination: MessagePagination } {
+    const limit = Math.min(200, Math.max(1, Math.floor(options?.limit || 50)));
+    const total =
+      (
+        this.db
+          .prepare('SELECT COUNT(*) as total FROM messages WHERE conversation_jid = ?')
+          .get(jid) as { total: number } | undefined
+      )?.total || 0;
+
+    const params: SQLInputValue[] = [jid];
+    let cursorClause = '';
+    if (options?.beforeTimestamp !== undefined && Number.isFinite(options.beforeTimestamp)) {
+      const ts = Math.floor(options.beforeTimestamp);
+      const beforeId = options.beforeId || '';
+      cursorClause = 'AND (created_at < ? OR (created_at = ? AND id < ?))';
+      params.push(ts, ts, beforeId);
+    }
+
     const rows = this.db
       .prepare(
-        `SELECT * FROM (
-          SELECT * FROM messages WHERE conversation_jid = ? ORDER BY created_at DESC LIMIT ?
-        ) ORDER BY created_at ASC`,
+        `SELECT * FROM messages
+         WHERE conversation_jid = ? ${cursorClause}
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`,
       )
-      .all(jid, limit) as unknown as Array<
+      .all(...params, limit + 1) as unknown as Array<
       Omit<ChatMessage, 'rag_sources'> & { rag_sources_json: string }
     >;
 
-    return rows.map((r) => this.mapMessageRow(r));
+    const hasMore = rows.length > limit;
+    const sliced = hasMore ? rows.slice(0, limit) : rows;
+    const messages = sliced.reverse().map((r) => this.mapMessageRow(r));
+
+    return {
+      messages,
+      pagination: {
+        total,
+        limit,
+        hasMore,
+        oldestTimestamp: messages[0]?.created_at ?? null,
+        oldestId: messages[0]?.id ?? null,
+      },
+    };
+  }
+
+  /**
+   * Bulk-ingest historical WhatsApp chats and messages without triggering AI auto-replies.
+   */
+  ingestHistoricalBatch(input: {
+    chats: Array<{
+      jid: string;
+      phone: string;
+      name?: string;
+      unreadCount?: number;
+      lastTimestamp?: number;
+    }>;
+    messages: Array<{
+      jid: string;
+      phone: string;
+      waMessageId: string | null;
+      sender: 'customer' | 'supervisor';
+      pushName?: string;
+      content: string;
+      mediaType?: ChatMessage['media_type'];
+      mediaName?: string | null;
+      mediaMime?: string | null;
+      timestamp: number;
+    }>;
+    defaultAiMode: AiMode;
+  }): { chatsUpserted: number; messagesInserted: number } {
+    return runInTransaction(this.db, () => {
+      const now = Date.now();
+      let chatsUpserted = 0;
+      let messagesInserted = 0;
+
+      const unreadByJid = new Map<string, number>();
+      const touchedJids = new Set<string>();
+
+      const getConvStmt = this.db.prepare(
+        'SELECT jid, phone, name, last_message_at, unread_count, is_unanswered FROM conversations WHERE jid = ?',
+      );
+      const insertConvStmt = this.db.prepare(
+        `INSERT INTO conversations (
+          jid, phone, name, is_simulated, ai_mode, is_unanswered, unanswered_since,
+          last_message_text, last_message_at, last_message_sender, unread_count, created_at, updated_at
+        ) VALUES (?, ?, ?, 0, ?, 0, NULL, '', ?, '', ?, ?, ?)`,
+      );
+      const updateConvMetaStmt = this.db.prepare(
+        `UPDATE conversations SET
+          phone = ?,
+          name = ?,
+          unread_count = ?,
+          last_message_at = COALESCE(?, last_message_at),
+          updated_at = ?
+         WHERE jid = ?`,
+      );
+
+      for (const chat of input.chats) {
+        const ts = chat.lastTimestamp && chat.lastTimestamp > 0 ? chat.lastTimestamp : now;
+        const unread = Math.max(0, chat.unreadCount || 0);
+        unreadByJid.set(chat.jid, unread);
+        touchedJids.add(chat.jid);
+
+        const existing = getConvStmt.get(chat.jid) as
+          | {
+              jid: string;
+              phone: string;
+              name: string;
+              last_message_at: number | null;
+              unread_count: number;
+              is_unanswered: number;
+            }
+          | undefined;
+
+        const cleanName = chat.name?.trim() || chat.phone;
+        if (!existing) {
+          insertConvStmt.run(
+            chat.jid,
+            chat.phone,
+            cleanName,
+            input.defaultAiMode,
+            chat.lastTimestamp && chat.lastTimestamp > 0 ? chat.lastTimestamp : null,
+            unread,
+            ts,
+            ts,
+          );
+          chatsUpserted += 1;
+        } else {
+          const nextPhone =
+            isLidJid(existing.jid) &&
+            chat.phone &&
+            chat.phone !== existing.phone &&
+            chat.phone !== existing.jid.split('@')[0]
+              ? chat.phone
+              : existing.phone;
+          const nextName =
+            !isNumericPlaceholderName(cleanName, chat.phone) &&
+            isNumericPlaceholderName(existing.name, existing.phone)
+              ? cleanName
+              : existing.name;
+          const nextLastTs =
+            chat.lastTimestamp &&
+            chat.lastTimestamp > 0 &&
+            (!existing.last_message_at || chat.lastTimestamp > existing.last_message_at)
+              ? chat.lastTimestamp
+              : existing.last_message_at;
+          updateConvMetaStmt.run(
+            nextPhone,
+            nextName,
+            unread > 0 ? unread : existing.unread_count,
+            nextLastTs,
+            Math.max(ts, existing.last_message_at || 0),
+            chat.jid,
+          );
+        }
+      }
+
+      const insertMsgIgnoreStmt = this.db.prepare(
+        `INSERT OR IGNORE INTO messages (
+          id, wa_message_id, conversation_jid, sender, content, directive_used, rag_sources_json,
+          persona_name, media_type, media_name, media_mime, media_drive_id, media_local_path, created_at
+        ) VALUES (?, ?, ?, ?, ?, '', '[]', '', ?, ?, ?, NULL, NULL, ?)`,
+      );
+      const findFallbackDupStmt = this.db.prepare(
+        `SELECT 1 FROM messages
+         WHERE conversation_jid = ? AND sender = ? AND content = ? AND created_at = ?
+         LIMIT 1`,
+      );
+
+      for (const msg of input.messages) {
+        touchedJids.add(msg.jid);
+        const existingConv = getConvStmt.get(msg.jid) as
+          | {
+              jid: string;
+              phone: string;
+              name: string;
+              last_message_at: number | null;
+              unread_count: number;
+              is_unanswered: number;
+            }
+          | undefined;
+
+        const msgTs = msg.timestamp > 0 ? msg.timestamp : now;
+        const senderDisplayName =
+          msg.sender === 'customer' && msg.pushName?.trim() ? msg.pushName.trim() : msg.phone;
+
+        if (!existingConv) {
+          insertConvStmt.run(
+            msg.jid,
+            msg.phone,
+            senderDisplayName,
+            input.defaultAiMode,
+            msgTs,
+            unreadByJid.get(msg.jid) || 0,
+            msgTs,
+            msgTs,
+          );
+          chatsUpserted += 1;
+        } else {
+          const shouldUpgradePhone =
+            isLidJid(existingConv.jid) &&
+            msg.phone &&
+            msg.phone !== existingConv.phone &&
+            msg.phone !== existingConv.jid.split('@')[0];
+          const shouldUpgradeName =
+            msg.sender === 'customer' &&
+            msg.pushName?.trim() &&
+            !isNumericPlaceholderName(msg.pushName, msg.phone) &&
+            isNumericPlaceholderName(existingConv.name, existingConv.phone);
+          if (shouldUpgradePhone || shouldUpgradeName) {
+            this.db
+              .prepare('UPDATE conversations SET phone = ?, name = ? WHERE jid = ?')
+              .run(
+                shouldUpgradePhone ? msg.phone : existingConv.phone,
+                shouldUpgradeName ? msg.pushName!.trim() : existingConv.name,
+                msg.jid,
+              );
+          }
+        }
+
+        if (!msg.waMessageId) {
+          const dup = findFallbackDupStmt.get(msg.jid, msg.sender, msg.content, msgTs);
+          if (dup) continue;
+        }
+
+        const res = insertMsgIgnoreStmt.run(
+          randomUUID(),
+          msg.waMessageId,
+          msg.jid,
+          msg.sender,
+          msg.content,
+          msg.mediaType ?? null,
+          msg.mediaName ?? null,
+          msg.mediaMime ?? null,
+          msgTs,
+        );
+        if (Number(res.changes || 0) > 0) {
+          messagesInserted += 1;
+        }
+      }
+
+      const latestMsgStmt = this.db.prepare(
+        `SELECT content, sender, created_at FROM messages
+         WHERE conversation_jid = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+      );
+      const finalizeConvStmt = this.db.prepare(
+        `UPDATE conversations SET
+          last_message_text = ?,
+          last_message_at = ?,
+          last_message_sender = ?,
+          is_unanswered = ?,
+          unanswered_since = ?,
+          updated_at = MAX(updated_at, ?)
+         WHERE jid = ?`,
+      );
+
+      for (const jid of touchedJids) {
+        const latest = latestMsgStmt.get(jid) as
+          | { content: string; sender: MessageSender; created_at: number }
+          | undefined;
+        if (!latest) continue;
+
+        const existing = getConvStmt.get(jid) as { is_unanswered: number } | undefined;
+        const unread = unreadByJid.get(jid) || 0;
+        const shouldMarkUnanswered =
+          latest.sender === 'customer' && (unread > 0 || existing?.is_unanswered === 1);
+
+        finalizeConvStmt.run(
+          latest.content,
+          latest.created_at,
+          latest.sender,
+          shouldMarkUnanswered ? 1 : 0,
+          shouldMarkUnanswered ? latest.created_at : null,
+          latest.created_at,
+          jid,
+        );
+      }
+
+      return { chatsUpserted, messagesInserted };
+    });
   }
 
   getMessagesByIds(jid: string, messageIds: string[]): ChatMessage[] {
@@ -627,11 +1381,33 @@ export class AppRepository {
   }
 
   // ==================== KNOWLEDGE BASE ====================
+  private insertKbChunksTx(
+    docId: string,
+    chunks: Array<{ chunk_index: number; content: string; embedding: number[] | null }>,
+    timestamp: number,
+  ): void {
+    const insChunk = this.db.prepare(
+      `INSERT INTO kb_chunks (id, document_id, chunk_index, content, embedding_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const ch of chunks) {
+      insChunk.run(
+        randomUUID(),
+        docId,
+        ch.chunk_index,
+        ch.content,
+        ch.embedding ? JSON.stringify(ch.embedding) : null,
+        timestamp,
+      );
+    }
+  }
+
   createKbDocument(input: {
     title: string;
     filename: string;
-    file_type: 'pdf' | 'txt' | 'md';
+    file_type: KbFileType;
     category: DocumentCategory;
+    source_id?: string | null;
     content: string;
     chunks: Array<{ chunk_index: number; content: string; embedding: number[] | null }>;
   }): KbDocument {
@@ -639,12 +1415,13 @@ export class AppRepository {
     const created_at = Date.now();
     const hasPendingEmbed = input.chunks.some((c) => c.embedding === null);
     const status = input.chunks.length > 0 && !hasPendingEmbed ? 'indexed' : 'pending_embed';
+    const sourceId = input.source_id ?? null;
 
     runInTransaction(this.db, () => {
       this.db
         .prepare(
-          `INSERT INTO kb_documents (id, title, filename, file_type, category, content, chunk_count, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO kb_documents (id, title, filename, file_type, category, source_id, content, chunk_count, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -652,26 +1429,14 @@ export class AppRepository {
           input.filename,
           input.file_type,
           input.category,
+          sourceId,
           input.content,
           input.chunks.length,
           status,
           created_at,
         );
 
-      const insChunk = this.db.prepare(
-        `INSERT INTO kb_chunks (id, document_id, chunk_index, content, embedding_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      );
-      for (const ch of input.chunks) {
-        insChunk.run(
-          randomUUID(),
-          id,
-          ch.chunk_index,
-          ch.content,
-          ch.embedding ? JSON.stringify(ch.embedding) : null,
-          created_at,
-        );
-      }
+      this.insertKbChunksTx(id, input.chunks, created_at);
     });
 
     return {
@@ -680,11 +1445,71 @@ export class AppRepository {
       filename: input.filename,
       file_type: input.file_type,
       category: input.category,
+      source_id: sourceId,
       content: input.content,
       chunk_count: input.chunks.length,
       status,
       created_at,
     };
+  }
+
+  getKbDocument(id: string): KbDocument | null {
+    const row = this.db.prepare('SELECT * FROM kb_documents WHERE id = ?').get(id) as unknown as
+      | KbDocument
+      | undefined;
+    return row || null;
+  }
+
+  replaceKbDocument(
+    docId: string,
+    input: {
+      title: string;
+      filename: string;
+      file_type: KbFileType;
+      category: DocumentCategory;
+      source_id?: string | null;
+      content: string;
+      chunks: Array<{ chunk_index: number; content: string; embedding: number[] | null }>;
+    },
+  ): KbDocument | null {
+    const existing = this.getKbDocument(docId);
+    if (!existing) return null;
+
+    const now = Date.now();
+    const hasPendingEmbed = input.chunks.some((c) => c.embedding === null);
+    const status = input.chunks.length > 0 && !hasPendingEmbed ? 'indexed' : 'pending_embed';
+    const sourceId = input.source_id ?? existing.source_id ?? null;
+
+    runInTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `UPDATE kb_documents SET
+            title = ?,
+            filename = ?,
+            file_type = ?,
+            category = ?,
+            source_id = ?,
+            content = ?,
+            chunk_count = ?,
+            status = ?
+           WHERE id = ?`,
+        )
+        .run(
+          input.title,
+          input.filename,
+          input.file_type,
+          input.category,
+          sourceId,
+          input.content,
+          input.chunks.length,
+          status,
+          docId,
+        );
+      this.db.prepare('DELETE FROM kb_chunks WHERE document_id = ?').run(docId);
+      this.insertKbChunksTx(docId, input.chunks, now);
+    });
+
+    return this.getKbDocument(docId);
   }
 
   listKbDocuments(): KbDocument[] {
@@ -695,6 +1520,292 @@ export class AppRepository {
 
   deleteKbDocument(id: string): void {
     this.db.prepare('DELETE FROM kb_documents WHERE id = ?').run(id);
+  }
+
+  // ==================== KNOWLEDGE BASE EXTERNAL SOURCES ====================
+  private mapKbSourceRow(row: Record<string, unknown>): KbSource {
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      source_type: row.source_type as KbSourceType,
+      category: row.category as DocumentCategory,
+      url: String(row.url || ''),
+      http_method: (row.http_method as KbHttpMethod) || 'GET',
+      query_params: safeJsonParse<KbKeyValue[]>(String(row.query_params_json || '[]'), []),
+      headers: safeJsonParse<KbKeyValue[]>(String(row.headers_json || '[]'), []),
+      body_json: String(row.body_json || ''),
+      data_path: String(row.data_path || ''),
+      auth_type: (row.auth_type as KbAuthType) || 'none',
+      auth_config: safeJsonParse<KbAuthConfig>(String(row.auth_config_json || '{}'), {}),
+      webhook_secret: String(row.webhook_secret || ''),
+      webhook_mode: (row.webhook_mode as KbWebhookMode) || 'replace',
+      document_id: row.document_id ? String(row.document_id) : null,
+      last_synced_at:
+        typeof row.last_synced_at === 'number' ? row.last_synced_at : null,
+      last_status: (row.last_status as KbSource['last_status']) || 'idle',
+      last_error: String(row.last_error || ''),
+      last_item_count: Number(row.last_item_count || 0),
+      created_at: Number(row.created_at),
+      updated_at: Number(row.updated_at),
+    };
+  }
+
+  maskKbSource(source: KbSource): MaskedKbSource {
+    const cfg = source.auth_config || {};
+    const hasSecret = Boolean(
+      (source.auth_type === 'bearer' && cfg.token) ||
+        (source.auth_type === 'api_key' && cfg.apiKeyValue) ||
+        (source.auth_type === 'basic' && (cfg.username || cfg.password)) ||
+        (source.auth_type === 'custom_header' && cfg.headerValue),
+    );
+    return {
+      id: source.id,
+      name: source.name,
+      source_type: source.source_type,
+      category: source.category,
+      url: source.url,
+      http_method: source.http_method,
+      query_params: source.query_params,
+      headers: source.headers,
+      body_json: source.body_json,
+      data_path: source.data_path,
+      auth_type: source.auth_type,
+      auth_config: {
+        ...(cfg.token ? { token: maskSecret(cfg.token) } : {}),
+        ...(cfg.apiKeyName ? { apiKeyName: cfg.apiKeyName } : {}),
+        ...(cfg.apiKeyValue ? { apiKeyValue: maskSecret(cfg.apiKeyValue) } : {}),
+        ...(cfg.apiKeyIn ? { apiKeyIn: cfg.apiKeyIn } : {}),
+        ...(cfg.username ? { username: cfg.username } : {}),
+        ...(cfg.password ? { password: maskSecret(cfg.password) } : {}),
+        ...(cfg.headerName ? { headerName: cfg.headerName } : {}),
+        ...(cfg.headerValue ? { headerValue: maskSecret(cfg.headerValue) } : {}),
+      },
+      auth_has_secret: hasSecret,
+      webhook_secret_masked: source.webhook_secret ? maskSecret(source.webhook_secret) : '',
+      webhook_url_path: source.source_type === 'webhook' ? `/api/knowledge/webhook/${source.id}` : '',
+      webhook_mode: source.webhook_mode,
+      document_id: source.document_id,
+      last_synced_at: source.last_synced_at,
+      last_status: source.last_status,
+      last_error: source.last_error,
+      last_item_count: source.last_item_count,
+      created_at: source.created_at,
+      updated_at: source.updated_at,
+    };
+  }
+
+  listKbSources(): KbSource[] {
+    const rows = this.db
+      .prepare('SELECT * FROM kb_sources ORDER BY updated_at DESC, created_at DESC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapKbSourceRow(r));
+  }
+
+  listMaskedKbSources(): MaskedKbSource[] {
+    return this.listKbSources().map((s) => this.maskKbSource(s));
+  }
+
+  getKbSource(id: string): KbSource | null {
+    const row = this.db.prepare('SELECT * FROM kb_sources WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapKbSourceRow(row) : null;
+  }
+
+  createKbSource(input: {
+    name: string;
+    source_type: KbSourceType;
+    category: DocumentCategory;
+    url?: string;
+    http_method?: KbHttpMethod;
+    query_params?: KbKeyValue[];
+    headers?: KbKeyValue[];
+    body_json?: string;
+    data_path?: string;
+    auth_type?: KbAuthType;
+    auth_config?: KbAuthConfig;
+    webhook_mode?: KbWebhookMode;
+    webhook_secret?: string;
+  }): KbSource {
+    const id = randomUUID();
+    const now = Date.now();
+    const webhookSecret =
+      input.source_type === 'webhook'
+        ? input.webhook_secret?.trim() || randomBytes(24).toString('hex')
+        : '';
+
+    this.db
+      .prepare(
+        `INSERT INTO kb_sources (
+          id, name, source_type, category, url, http_method, query_params_json, headers_json,
+          body_json, data_path, auth_type, auth_config_json, webhook_secret, webhook_mode,
+          document_id, last_synced_at, last_status, last_error, last_item_count, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'idle', '', 0, ?, ?)`,
+      )
+      .run(
+        id,
+        input.name.trim(),
+        input.source_type,
+        input.category || 'product',
+        (input.url || '').trim(),
+        input.http_method || 'GET',
+        JSON.stringify(input.query_params || []),
+        JSON.stringify(input.headers || []),
+        input.body_json || '',
+        (input.data_path || '').trim(),
+        input.auth_type || 'none',
+        JSON.stringify(input.auth_config || {}),
+        webhookSecret,
+        input.webhook_mode || 'replace',
+        now,
+        now,
+      );
+
+    return this.getKbSource(id)!;
+  }
+
+  updateKbSource(
+    id: string,
+    patch: {
+      name?: string;
+      category?: DocumentCategory;
+      url?: string;
+      http_method?: KbHttpMethod;
+      query_params?: KbKeyValue[];
+      headers?: KbKeyValue[];
+      body_json?: string;
+      data_path?: string;
+      auth_type?: KbAuthType;
+      auth_config?: KbAuthConfig;
+      webhook_mode?: KbWebhookMode;
+    },
+  ): KbSource | null {
+    const existing = this.getKbSource(id);
+    if (!existing) return null;
+
+    const nextAuthType = patch.auth_type ?? existing.auth_type;
+    let nextAuthConfig = existing.auth_config;
+    if (patch.auth_config) {
+      if (nextAuthType === 'none') {
+        nextAuthConfig = {};
+      } else {
+        const inc = patch.auth_config;
+        const keepOrReplace = (nextVal: string | undefined, prevVal: string | undefined) => {
+          if (nextVal !== undefined && nextVal.trim() !== '') return nextVal;
+          return nextAuthType === existing.auth_type ? prevVal : undefined;
+        };
+        nextAuthConfig = {
+          token: keepOrReplace(inc.token, existing.auth_config.token),
+          apiKeyName:
+            inc.apiKeyName !== undefined
+              ? inc.apiKeyName
+              : existing.auth_config.apiKeyName,
+          apiKeyValue: keepOrReplace(inc.apiKeyValue, existing.auth_config.apiKeyValue),
+          apiKeyIn: inc.apiKeyIn ?? existing.auth_config.apiKeyIn,
+          username:
+            inc.username !== undefined ? inc.username : existing.auth_config.username,
+          password: keepOrReplace(inc.password, existing.auth_config.password),
+          headerName:
+            inc.headerName !== undefined ? inc.headerName : existing.auth_config.headerName,
+          headerValue: keepOrReplace(inc.headerValue, existing.auth_config.headerValue),
+        };
+      }
+    } else if (nextAuthType === 'none') {
+      nextAuthConfig = {};
+    }
+
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE kb_sources SET
+          name = ?,
+          category = ?,
+          url = ?,
+          http_method = ?,
+          query_params_json = ?,
+          headers_json = ?,
+          body_json = ?,
+          data_path = ?,
+          auth_type = ?,
+          auth_config_json = ?,
+          webhook_mode = ?,
+          updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.name !== undefined ? patch.name.trim() : existing.name,
+        patch.category ?? existing.category,
+        patch.url !== undefined ? patch.url.trim() : existing.url,
+        patch.http_method ?? existing.http_method,
+        JSON.stringify(patch.query_params ?? existing.query_params),
+        JSON.stringify(patch.headers ?? existing.headers),
+        patch.body_json !== undefined ? patch.body_json : existing.body_json,
+        patch.data_path !== undefined ? patch.data_path.trim() : existing.data_path,
+        nextAuthType,
+        JSON.stringify(nextAuthConfig),
+        patch.webhook_mode ?? existing.webhook_mode,
+        now,
+        id,
+      );
+
+    return this.getKbSource(id);
+  }
+
+  rotateKbSourceWebhookSecret(id: string): { source: KbSource; secret: string } | null {
+    const existing = this.getKbSource(id);
+    if (!existing) return null;
+    const secret = randomBytes(24).toString('hex');
+    const now = Date.now();
+    this.db
+      .prepare('UPDATE kb_sources SET webhook_secret = ?, updated_at = ? WHERE id = ?')
+      .run(secret, now, id);
+    return { source: this.getKbSource(id)!, secret };
+  }
+
+  markKbSourceSyncResult(
+    id: string,
+    result: {
+      documentId?: string | null;
+      status: 'success' | 'error';
+      error?: string;
+      itemCount?: number;
+    },
+  ): KbSource | null {
+    const existing = this.getKbSource(id);
+    if (!existing) return null;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE kb_sources SET
+          document_id = COALESCE(?, document_id),
+          last_synced_at = ?,
+          last_status = ?,
+          last_error = ?,
+          last_item_count = COALESCE(?, last_item_count),
+          updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        result.documentId ?? null,
+        now,
+        result.status,
+        result.error ?? '',
+        result.itemCount ?? null,
+        now,
+        id,
+      );
+    return this.getKbSource(id);
+  }
+
+  deleteKbSource(id: string, deleteDocuments = true): void {
+    runInTransaction(this.db, () => {
+      if (deleteDocuments) {
+        this.db.prepare('DELETE FROM kb_documents WHERE source_id = ?').run(id);
+      } else {
+        this.db.prepare('UPDATE kb_documents SET source_id = NULL WHERE source_id = ?').run(id);
+      }
+      this.db.prepare('DELETE FROM kb_sources WHERE id = ?').run(id);
+    });
   }
 
   listAllChunksWithDocument(): Array<KbChunk & { document_title: string; category: string }> {
@@ -1092,6 +2203,7 @@ export class AppRepository {
         `SELECT
           COUNT(*) as totalConversations,
           SUM(CASE WHEN is_unanswered = 1 THEN 1 ELSE 0 END) as unansweredCount,
+          SUM(CASE WHEN is_unanswered = 0 THEN 1 ELSE 0 END) as respondedCount,
           SUM(CASE WHEN needs_supervisor = 1 THEN 1 ELSE 0 END) as needsSupervisorCount,
           SUM(CASE WHEN ai_mode = 'auto' THEN 1 ELSE 0 END) as autoModeCount,
           SUM(CASE WHEN ai_mode = 'hybrid' THEN 1 ELSE 0 END) as hybridModeCount,
@@ -1172,6 +2284,7 @@ export class AppRepository {
       kpis: {
         totalConversations: total,
         unansweredCount: convStats.unansweredCount || 0,
+        respondedCount: convStats.respondedCount || 0,
         needsSupervisorCount: convStats.needsSupervisorCount || 0,
         hotLeadsCount: convStats.hotLeadsCount || 0,
         closedWonCount: closedWon,
@@ -1417,6 +2530,129 @@ export class AppRepository {
     };
   }
 
+  // ==================== WHATSAPP IDENTITY LINKS & DISPLAY NAMES ====================
+  resolveLinkedPhoneByLid(lidJid: string): { pnJid: string; phone: string } | null {
+    const cleanLid = lidJid?.trim();
+    if (!cleanLid || !isLidJid(cleanLid)) return null;
+    const row = this.db
+      .prepare('SELECT pn_jid, phone FROM wa_identity_links WHERE lid_jid = ?')
+      .get(cleanLid) as { pn_jid: string; phone: string } | undefined;
+    return row ? { pnJid: row.pn_jid, phone: row.phone } : null;
+  }
+
+  resolveLinkedLidByPn(pnJid: string): string | null {
+    const cleanPn = pnJid?.trim();
+    if (!cleanPn || !cleanPn.endsWith('@s.whatsapp.net')) return null;
+    const row = this.db
+      .prepare('SELECT lid_jid FROM wa_identity_links WHERE pn_jid = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(cleanPn) as { lid_jid: string } | undefined;
+    return row?.lid_jid || null;
+  }
+
+  linkWaIdentity(
+    lidJid: string,
+    pnJid: string,
+  ): { lidJid: string; pnJid: string; phone: string } | null {
+    const cleanLid = lidJid?.trim();
+    const cleanPn = pnJid?.trim();
+    if (!cleanLid || !cleanPn || !isLidJid(cleanLid) || !cleanPn.endsWith('@s.whatsapp.net')) {
+      return null;
+    }
+
+    const rawPhone = cleanPn.split('@')[0];
+    const phone = tryNormalizeWhatsAppPhone(rawPhone) || rawPhone;
+    const now = Date.now();
+
+    this.db
+      .prepare(
+        `INSERT INTO wa_identity_links (lid_jid, pn_jid, phone, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(lid_jid) DO UPDATE SET
+           pn_jid = excluded.pn_jid,
+           phone = excluded.phone,
+           updated_at = excluded.updated_at`,
+      )
+      .run(cleanLid, cleanPn, phone, now);
+
+    // Update LID conversation's raw internal ID to the real Indonesian/WA phone
+    this.db
+      .prepare('UPDATE conversations SET phone = ?, updated_at = ? WHERE jid = ? AND phone != ?')
+      .run(phone, now, cleanLid, phone);
+
+    // Cross-propagate any real display name across contact + linked conversations
+    const contact = this.getContact(cleanPn);
+    const pnConv = this.getConversation(cleanPn);
+    const lidConv = this.getConversation(cleanLid);
+    const bestName =
+      contact?.full_name ||
+      (pnConv && !isNumericPlaceholderName(pnConv.name, pnConv.phone) ? pnConv.name : '') ||
+      (lidConv && !isNumericPlaceholderName(lidConv.name, lidConv.phone) ? lidConv.name : '');
+
+    if (bestName && !isNumericPlaceholderName(bestName, phone)) {
+      this.applyConversationDisplayName(cleanLid, bestName, {
+        force: Boolean(contact?.full_name),
+        phone,
+      });
+      this.applyConversationDisplayName(cleanPn, bestName, {
+        force: Boolean(contact?.full_name),
+        phone,
+      });
+    }
+
+    return { lidJid: cleanLid, pnJid: cleanPn, phone };
+  }
+
+  applyConversationDisplayName(
+    jid: string,
+    displayName: string,
+    options?: { force?: boolean; phone?: string },
+  ): boolean {
+    const trimmedName = displayName?.trim() || '';
+    const cleanJid = jid?.trim();
+    if (!cleanJid || isNumericPlaceholderName(trimmedName, options?.phone)) {
+      return false;
+    }
+
+    const targets = new Set<string>([cleanJid]);
+    if (isLidJid(cleanJid)) {
+      const linked = this.resolveLinkedPhoneByLid(cleanJid);
+      if (linked?.pnJid) targets.add(linked.pnJid);
+    } else if (cleanJid.endsWith('@s.whatsapp.net')) {
+      const linkedLid = this.resolveLinkedLidByPn(cleanJid);
+      if (linkedLid) targets.add(linkedLid);
+    }
+
+    const normalizedOptionPhone = tryNormalizeWhatsAppPhone(options?.phone);
+    let updatedAny = false;
+    const now = Date.now();
+
+    for (const targetJid of targets) {
+      const existing = this.getConversation(targetJid);
+      if (!existing) continue;
+
+      const shouldUpdateName =
+        Boolean(options?.force) || isNumericPlaceholderName(existing.name, existing.phone);
+      const shouldUpdatePhone =
+        Boolean(normalizedOptionPhone) &&
+        isLidJid(existing.jid) &&
+        existing.phone !== normalizedOptionPhone;
+
+      if (shouldUpdateName || shouldUpdatePhone) {
+        this.db
+          .prepare('UPDATE conversations SET name = ?, phone = ?, updated_at = ? WHERE jid = ?')
+          .run(
+            shouldUpdateName ? trimmedName : existing.name,
+            shouldUpdatePhone ? normalizedOptionPhone! : existing.phone,
+            now,
+            targetJid,
+          );
+        updatedAny = true;
+      }
+    }
+
+    return updatedAny;
+  }
+
   // ==================== WHATSAPP CONTACTS (ISOLATED FROM LLM AI LEARNING) ====================
   listContacts(opts?: { q?: string; sync?: 'all' | 'synced' | 'pending' }): SavedContact[] {
     const clauses: string[] = [];
@@ -1564,10 +2800,11 @@ export class AppRepository {
         now,
       );
 
-    // Keep UI conversation label synchronized when conversation exists
+    // Keep UI conversation label synchronized when conversation exists (including @lid peers)
     this.db
       .prepare('UPDATE conversations SET name = ?, updated_at = ? WHERE jid = ?')
       .run(fullName, now, jid);
+    this.applyConversationDisplayName(jid, fullName, { force: true, phone });
 
     return this.getContact(jid)!;
   }

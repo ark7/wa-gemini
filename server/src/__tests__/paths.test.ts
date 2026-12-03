@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import type net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +9,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createDatabase, resolveDataDir } from '../db/database.js';
 import { AppRepository } from '../db/repositories.js';
 import { WhatsAppService } from '../services/whatsapp.js';
+
+const require = createRequire(import.meta.url);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -74,6 +79,8 @@ describe('Windows Installed Mode Paths & Installer Assets', () => {
       'desktop/package.json',
       'desktop/main.cjs',
       'desktop/preload.cjs',
+      'desktop/url-helper.cjs',
+      'desktop/splash.html',
       'client/src/data/userGuides.ts',
       'client/src/components/UserGuideDrawer.tsx',
       '.github/workflows/build-windows-installer.yml',
@@ -83,10 +90,12 @@ describe('Windows Installed Mode Paths & Installer Assets', () => {
 
     const desktopPkg = JSON.parse(
       fs.readFileSync(path.join(PROJECT_ROOT, 'desktop', 'package.json'), 'utf8'),
-    ) as { build?: { win?: { target?: Array<{ target: string }> } } };
+    ) as { build?: { files?: string[]; win?: { target?: Array<{ target: string }> } } };
     const targets = (desktopPkg.build?.win?.target || []).map((t) => t.target);
     expect(targets).toContain('nsis');
     expect(targets).toContain('portable');
+    expect(desktopPkg.build?.files).toContain('url-helper.cjs');
+    expect(desktopPkg.build?.files).toContain('splash.html');
 
     const guidesSrc = fs.readFileSync(
       path.join(PROJECT_ROOT, 'client', 'src', 'data', 'userGuides.ts'),
@@ -104,6 +113,67 @@ describe('Windows Installed Mode Paths & Installer Assets', () => {
       'guide:',
     ]) {
       expect(guidesSrc).toContain(tabKey);
+    }
+  });
+
+  it('parses custom/recommended desktop URLs, persists desktop-config.json, and scans occupied vs free ports', async () => {
+    const helper = require(path.join(PROJECT_ROOT, 'desktop', 'url-helper.cjs')) as {
+      DEFAULT_SERVER_URL: string;
+      parseServerUrl: (raw: string) => {
+        url: string;
+        healthUrl: string;
+        fallbackUrl: string | null;
+        port: number;
+        isLocal: boolean;
+      };
+      loadDesktopConfig: (dataDir: string) => { serverUrl: string };
+      saveDesktopConfig: (dataDir: string, cfg: { serverUrl: string }) => { serverUrl: string };
+      scanRecommendedUrls: (ports?: number[]) => Promise<
+        Array<{ port: number; url: string; status: 'free' | 'wa-gemini' | 'occupied' }>
+      >;
+    };
+
+    const parsedBare = helper.parseServerUrl('localhost:3005');
+    expect(parsedBare.url).toBe('http://localhost:3005');
+    expect(parsedBare.fallbackUrl).toBe('http://127.0.0.1:3005');
+    expect(parsedBare.isLocal).toBe(true);
+    expect(parsedBare.port).toBe(3005);
+
+    const parsedLan = helper.parseServerUrl('http://192.168.1.50:3010');
+    expect(parsedLan.url).toBe('http://192.168.1.50:3010');
+    expect(parsedLan.isLocal).toBe(false);
+    expect(() => helper.parseServerUrl('ftp://localhost:3001')).toThrow();
+    expect(() => helper.parseServerUrl('http://127.0.0.1:80')).toThrow();
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-gemini-desk-cfg-'));
+    const occupiedServer = http.createServer((_req, res) => {
+      res.statusCode = 503;
+      res.setHeader('Connection', 'close');
+      res.end('Busy');
+    });
+    try {
+      expect(helper.loadDesktopConfig(tmpDir).serverUrl).toBe(helper.DEFAULT_SERVER_URL);
+      helper.saveDesktopConfig(tmpDir, { serverUrl: '127.0.0.1:3010' });
+      expect(helper.loadDesktopConfig(tmpDir).serverUrl).toBe('http://127.0.0.1:3010');
+
+      const freeProbe = await new Promise<number>((resolve, reject) => {
+        occupiedServer.once('error', reject);
+        occupiedServer.listen(0, '127.0.0.1', () => {
+          const addr = occupiedServer.address() as net.AddressInfo;
+          resolve(addr.port);
+        });
+      });
+
+      const candidateFreePort = freeProbe < 65000 ? freeProbe + 1 : freeProbe - 1;
+      const scanned = await helper.scanRecommendedUrls([freeProbe, candidateFreePort]);
+      const occ = scanned.find((i) => i.port === freeProbe);
+      expect(occ?.status).toBe('occupied');
+      const avail = scanned.find((i) => i.port === candidateFreePort);
+      expect(avail?.status).toBe('free');
+    } finally {
+      occupiedServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => occupiedServer.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

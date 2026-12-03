@@ -23,12 +23,25 @@ Cocok untuk seluruh PC/laptop tim Customer Service (Windows 10/11 64-bit, **tanp
    - Klik kanan ikon di System Tray untuk:
      - **Buka Jendela WA-Gemini**
      - **Buka di Browser (`http://localhost:3001`)**
+     - **Ganti URL / Port Server...** *(bila ingin memindahkan port lokal atau menyambungkan ke server LAN kantor)*
      - **Restart Server WA-Gemini**
      - **Buka Folder Data & Log** (`%APPDATA%\WA-Gemini\data`)
      - **Keluar (Matikan WA-Gemini)**
-4. **Upgrade Versi Aman (Data Tidak Hilang)**:
+4. **Penanganan Bentrok Port Otomatis saat Startup (Form Intervensi URL / Port)**:
+   - Jika port default `3001` sedang dipakai aplikasi lain saat startup atau Anda ingin langsung terhubung ke PC server kantor, layar splash menampilkan **rekomendasi port kosong** serta **Form Intervensi URL / Port** untuk mencoba port baru atau mengganti URL secara visual tanpa CMD.
+5. **Upgrade Versi Aman (Data Tidak Hilang)**:
    - Seluruh database chat (`wa-gemini.db`), sesi login WhatsApp (`wa-auth/`), dan log tersimpan aman di `%APPDATA%\WA-Gemini\data`.
    - Saat install versi baru, seluruh riwayat chat & sesi WhatsApp Anda tetap utuh.
+
+---
+
+## Ringkasan Fitur & Panduan Interaktif (v1.3.2)
+
+- **Panduan Interaktif di Tiap Menu & Fitur**: klik tombol **Panduan** di header menu atau di sudut panel fitur (Inbox, Leads, Knowledge RAG, Kontak, Tautkan WhatsApp, Pengaturan AI, Persona, Dashboard) untuk langsung membuka contoh kasus nyata, atau gunakan kotak pencarian di dalam panel Panduan.
+- **Inbox Terstruktur CS**: tab utama dipisah antara **Belum Direspon** (urut SLA tunggu terlama) dan **Sudah Direspon**, lengkap dengan filter **multi-label + Tanpa Label**, pencarian **nama / nomor `08...` / label**, dan pengurutan prioritas.
+- **Nama Customer & Format `+62` Indonesia**: nomor WhatsApp dinormalisasi otomatis ke format `+62`, terhubung dengan peta `@lid`, dan tersedia tombol **Sync / Sync Nama dari WA**.
+- **Label Kustom & Sinkronisasi 2-Arah WA Business**: buat & warnai label kustom (mis. `hot lead`) dengan refleksi 2-arah ke akun WhatsApp Business.
+- **Pengayaan Knowledge Base RAG**: selain upload PDF/TXT/MD, tersedia panel **Tarik Sumber Data Eksternal** untuk menarik halaman **URL**, **API Endpoint** (Bearer, API Key, Basic, Query Params, Custom Header, JSON Path), dan **Webhook Push**.
 
 ---
 

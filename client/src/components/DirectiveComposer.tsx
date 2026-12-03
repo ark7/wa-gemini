@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, BookOpen, Loader2, Paperclip, Send, Sparkles, Wand2 } from 'lucide-react';
 import type { DraftMessage, RagSourceRef } from '../types';
+import { GuideHelpButton } from './GuideHelpButton';
 
 interface DirectiveComposerProps {
   pendingDraft: DraftMessage | null;
@@ -124,22 +125,30 @@ export function DirectiveComposer({
 
       {/* Mixing Directive Row */}
       <div className="mb-2 rounded-xl border border-indigo-100 bg-indigo-50/50 p-2.5">
-        <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-800">
-            <Sparkles className="h-3 w-3" />
-            Mixing Directive Supervisor:
-          </span>
-          {QUICK_CHIPS.map((chip) => (
-            <button
-              key={chip.label}
-              type="button"
-              onClick={() => handleComposeWithAi(chip.directive)}
-              disabled={generating}
-              className="rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
-            >
-              {chip.label}
-            </button>
-          ))}
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-800">
+              <Sparkles className="h-3 w-3" />
+              Mixing Directive Supervisor:
+            </span>
+            {QUICK_CHIPS.map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={() => handleComposeWithAi(chip.directive)}
+                disabled={generating}
+                className="rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+          <GuideHelpButton
+            tab="inbox"
+            topicId="inbox-mixing-media"
+            compact
+            label="Panduan Mixing & Lampiran"
+          />
         </div>
         <div className="flex gap-2">
           <input

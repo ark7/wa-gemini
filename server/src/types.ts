@@ -1,6 +1,15 @@
 export type LlmProvider = 'ninerouter' | 'gemini' | 'openai' | 'claude';
 export type GDriveAuthMode = 'service_account' | 'oauth';
 export type AiMode = 'auto' | 'hybrid' | 'manual';
+export type ConversationTab = 'unanswered' | 'responded' | 'needs_supervisor' | 'auto' | 'all';
+export type ConversationSort =
+  | 'auto'
+  | 'latest'
+  | 'oldest_unanswered'
+  | 'priority'
+  | 'unread_desc'
+  | 'name_asc'
+  | 'name_desc';
 export type LeadStage =
   | 'new'
   | 'cold'
@@ -29,6 +38,10 @@ export interface Tag {
   name: string;
   color: string;
   created_at: number;
+  wa_label_id?: string | null;
+  wa_color_index?: number | null;
+  wa_synced?: number;
+  wa_sync_error?: string;
 }
 
 export interface Conversation {
@@ -91,12 +104,85 @@ export interface DraftMessage {
   created_at: number;
 }
 
+export type KbFileType = 'pdf' | 'txt' | 'md' | 'url' | 'api' | 'webhook';
+export type KbSourceType = 'url' | 'api' | 'webhook';
+export type KbHttpMethod = 'GET' | 'POST' | 'PUT';
+export type KbAuthType = 'none' | 'bearer' | 'api_key' | 'basic' | 'custom_header';
+export type KbWebhookMode = 'replace' | 'append';
+
+export interface KbKeyValue {
+  key: string;
+  value: string;
+}
+
+export interface KbAuthConfig {
+  token?: string;
+  apiKeyName?: string;
+  apiKeyValue?: string;
+  apiKeyIn?: 'header' | 'query';
+  username?: string;
+  password?: string;
+  headerName?: string;
+  headerValue?: string;
+}
+
+export interface KbSource {
+  id: string;
+  name: string;
+  source_type: KbSourceType;
+  category: DocumentCategory;
+  url: string;
+  http_method: KbHttpMethod;
+  query_params: KbKeyValue[];
+  headers: KbKeyValue[];
+  body_json: string;
+  data_path: string;
+  auth_type: KbAuthType;
+  auth_config: KbAuthConfig;
+  webhook_secret: string;
+  webhook_mode: KbWebhookMode;
+  document_id: string | null;
+  last_synced_at: number | null;
+  last_status: 'idle' | 'success' | 'error';
+  last_error: string;
+  last_item_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MaskedKbSource {
+  id: string;
+  name: string;
+  source_type: KbSourceType;
+  category: DocumentCategory;
+  url: string;
+  http_method: KbHttpMethod;
+  query_params: KbKeyValue[];
+  headers: KbKeyValue[];
+  body_json: string;
+  data_path: string;
+  auth_type: KbAuthType;
+  auth_config: KbAuthConfig;
+  auth_has_secret: boolean;
+  webhook_secret_masked: string;
+  webhook_url_path: string;
+  webhook_mode: KbWebhookMode;
+  document_id: string | null;
+  last_synced_at: number | null;
+  last_status: 'idle' | 'success' | 'error';
+  last_error: string;
+  last_item_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface KbDocument {
   id: string;
   title: string;
   filename: string;
-  file_type: 'pdf' | 'txt' | 'md';
+  file_type: KbFileType;
   category: DocumentCategory;
+  source_id?: string | null;
   content: string;
   chunk_count: number;
   status: 'indexed' | 'pending_embed' | 'error';
@@ -277,4 +363,29 @@ export interface LocalBrowseResult {
   pinnedDir: string;
   folders: LocalFolderItem[];
   files: LocalFileItem[];
+}
+
+export interface HistorySyncStatus {
+  syncing: boolean;
+  progress: number | null;
+  syncedChats: number;
+  syncedMessages: number;
+  lastSyncedAt: number | null;
+}
+
+export interface ConversationPagination {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasPrev: boolean;
+  hasNext: boolean;
+}
+
+export interface MessagePagination {
+  total: number;
+  limit: number;
+  hasMore: boolean;
+  oldestTimestamp: number | null;
+  oldestId: string | null;
 }

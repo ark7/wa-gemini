@@ -1,6 +1,6 @@
 import type { Server as SocketServer } from 'socket.io';
 import { AppRepository } from '../db/repositories.js';
-import type { AiMode, ChatMessage, Conversation, DraftMessage, MediaType, RagSourceRef } from '../types.js';
+import type { AiMode, ChatMessage, Conversation, DraftMessage, MediaType, RagSourceRef, Tag } from '../types.js';
 import { classifyMediaType, type GoogleDriveService } from './gdrive.js';
 import type { LlmServiceInterface } from './llm.js';
 import { detectLocalMimeType, type LocalFilesService } from './localFiles.js';
@@ -18,6 +18,10 @@ export interface WhatsAppGatewayInterface {
       caption?: string;
     },
   ): Promise<string | null>;
+  syncChatLabelChangesToWhatsApp?(
+    jid: string,
+    diff: { addedTags: Tag[]; removedTags: Tag[] },
+  ): Promise<unknown>;
 }
 
 export class OrchestratorService {
@@ -150,7 +154,14 @@ export class OrchestratorService {
       lead_summary: aiResult.extractedInfo.summary || conv.lead_summary,
     });
     if (aiResult.suggestedTags.length > 0) {
-      this.repo.attachSuggestedTagsByName(jid, aiResult.suggestedTags);
+      const beforeTagIds = new Set(this.repo.getTagsForConversation(jid).map((t) => t.id));
+      const updatedTags = this.repo.attachSuggestedTagsByName(jid, aiResult.suggestedTags);
+      const addedTags = updatedTags.filter((t) => !beforeTagIds.has(t.id));
+      if (addedTags.length > 0 && this.wa.syncChatLabelChangesToWhatsApp) {
+        void this.wa
+          .syncChatLabelChangesToWhatsApp(jid, { addedTags, removedTags: [] })
+          .catch(() => {});
+      }
     }
 
     if (conv.ai_mode === 'auto' && !aiResult.needsHumanEscalation && aiResult.reply.trim()) {

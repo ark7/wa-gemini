@@ -1,6 +1,9 @@
 import type { NavTab } from '../components/Sidebar';
 
 export interface GuideUseCase {
+  id: string;
+  featureBadge?: string;
+  keywords?: string[];
   title: string;
   situation: string;
   steps: string[];
@@ -17,396 +20,642 @@ export interface MenuGuide {
   tips: string[];
 }
 
+export const MENU_ORDER: Array<{ tab: NavTab; shortLabel: string }> = [
+  { tab: 'dashboard', shortLabel: 'Dashboard' },
+  { tab: 'inbox', shortLabel: 'Inbox' },
+  { tab: 'trainer', shortLabel: 'Persona' },
+  { tab: 'leads', shortLabel: 'Leads' },
+  { tab: 'contacts', shortLabel: 'Kontak' },
+  { tab: 'knowledge', shortLabel: 'RAG' },
+  { tab: 'whatsapp', shortLabel: 'WhatsApp' },
+  { tab: 'settings', shortLabel: 'AI' },
+  { tab: 'guide', shortLabel: 'Setup' },
+];
+
 export const USER_GUIDES: Record<NavTab, MenuGuide> = {
   dashboard: {
     tab: 'dashboard',
     title: 'Panduan Dashboard Supervisor',
-    subtitle: 'Pantau antrean chat, SLA respon & funnel leads',
+    subtitle: 'Pantau antrean belum direspon, SLA tunggu & funnel leads',
     summary:
-      'Halaman ringkasan pagi untuk memastikan tidak ada pesan pelanggan yang terlewat, melihat status WhatsApp, dan memantau konversi penjualan.',
+      'Ringkasan harian tim CS & Supervisor. Pastikan chat masuk yang belum direspon segera ditangani sesuai urutan waktu tunggu, cek status koneksi WhatsApp + Master AI, dan pantau pergerakan funnel prospek.',
     quickSteps: [
-      'Cek kartu KPI "Belum Dijawab" dan "Perlu Arahan" di bagian atas.',
-      'Klik chat prioritas di daftar antrean untuk langsung membuka Inbox Chat.',
-      'Pantau grafik funnel Leads (New → Hot → Won) untuk target follow-up tim.',
-      'Cek status koneksi WhatsApp & Master AI di pojok kiri bawah.',
+      'Cek kartu KPI "Belum Dijawab" dan "Perlu Arahan" di baris paling atas.',
+      'Klik langsung chat di "Antrean Prioritas" (urut waktu tunggu terlama) untuk membuka Inbox Chat.',
+      'Pantau grafik "Funnel Pelabelan Leads" (New → Hot → Closed Won) sebagai target follow-up harian.',
+      'Pastikan indikator Status Koneksi WhatsApp hijau & Master AI aktif di panel kanan/sidebar bawah.',
     ],
     useCases: [
       {
-        title: 'Briefing Pagi Supervisor (Cek Chat Menggantung)',
+        id: 'dashboard-sla',
+        featureBadge: 'Antrean & SLA',
+        keywords: ['sla', 'belum dijawab', 'belum direspon', 'antrean', 'prioritas', 'pagi', 'tunggu'],
+        title: 'Briefing Pagi: Cek Chat Menggantung & SLA Tunggu',
         situation:
-          'Pagi hari baru buka aplikasi, ada 6 chat masuk semalam yang belum sempat dibalas.',
+          'Pagi hari baru membuka WA-Gemini dan ada beberapa pesan masuk semalam yang belum sempat dibalas.',
         steps: [
-          'Lihat angka "Belum Dijawab" pada kartu KPI paling kiri.',
-          'Klik nama pelanggan dengan waktu tunggu paling lama di daftar prioritas.',
-          'Anda langsung masuk ke Inbox Chat pelanggan tersebut tanpa perlu cari manual.',
+          'Lihat kartu KPI "Belum Dijawab" dan panel "Antrean Prioritas" di bagian bawah Dashboard.',
+          'Prioritaskan chat yang waktu tunggunya paling lama atau berlabel "Perlu Arahan".',
+          'Klik langsung baris chat tersebut untuk melompat ke ruang Inbox Chat tanpa mencari manual.',
         ],
         result:
-          'Seluruh chat semalam tertangani terurut dari yang paling mendesak dalam hitungan menit.',
+          'Seluruh chat semalam tertangani berurutan dari yang paling mendesak dalam hitungan menit.',
       },
       {
-        title: 'Mengatasi Lonjakan Chat dengan Aman',
+        id: 'dashboard-funnel',
+        featureBadge: 'Funnel & Performa AI',
+        keywords: ['funnel', 'leads', 'closing', 'hot', 'distribusi', 'auto ai', 'lonjakan'],
+        title: 'Evaluasi Funnel Leads & Pembagian Beban AI saat Promo',
         situation:
-          'Promo baru rilis sehingga chat masuk bersamaan dan tim CS kewalahan membalas.',
+          'Saat promo baru rilis, volume chat melonjak dan Supervisor ingin memantau perbandingan balasan AI vs manual.',
         steps: [
-          'Pastikan kartu status Master AI dalam kondisi AKTIF dan koneksi WhatsApp hijau.',
-          'Cek panel "Perlu Arahan" untuk chat komplain/nego khusus yang di-eskalasi AI.',
-          'Tangani chat yang butuh keputusan manusia saja, biarkan AI menangani tanya harga standar.',
+          'Cek kartu "Funnel Pelabelan Leads" untuk melihat berapa prospek masuk tahap Warm, Hot, dan Negotiation.',
+          'Bandingkan porsi "Auto AI", "AI + Arahan Supervisor", dan "Manual" di kartu Distribusi Balasan.',
+          'Klik "Lihat Semua Leads →" untuk menindaklanjuti prospek Hot secara terfokus.',
         ],
         result:
-          'Tim CS fokus ke calon pembeli serius dan komplain, sementara pertanyaan berulang dijawab cepat oleh AI.',
+          'Tim CS fokus mengawal calon pembeli serius sementara pertanyaan rutin tetap ditangani cepat oleh AI.',
       },
     ],
     tips: [
-      'Jika ada keadaan darurat (misalnya kesalahan info promo di brosur), klik tombol Master AI: PAUSE di sidebar kiri bawah untuk menghentikan semua auto-reply seketika.',
+      'Jika ada keadaan darurat (misalnya koreksi harga promo), klik Master AI: PAUSE di sidebar kiri bawah untuk menghentikan semua auto-reply seketika.',
     ],
   },
 
   inbox: {
     tab: 'inbox',
     title: 'Panduan Inbox Chat & Co-Pilot',
-    subtitle: 'Balas chat, Mixing Directive AI, Lampiran Lokal/Drive & Simpan Kontak',
+    subtitle: 'Tab Belum/Sudah Direspon, Filter Multi-Label, Mixing AI & Label WA',
     summary:
-      'Pusat kerja utama tim CS & Supervisor. Anda bisa mengirim balasan manual, menyuruh AI menyusun draft dengan arahan singkat, melampirkan gambar/PDF dari Perangkat Lokal (dengan memori folder terakhir otomatis) atau Google Drive, serta menyimpan kontak baru.',
+      'Pusat kerja harian Customer Service & Supervisor. Antrean dipisah tegas antara "Belum Direspon" dan "Sudah Direspon", lengkap dengan filter multi-label, pencarian nama/nomor/label, pengurutan SLA, Sync Nama WA (`+62` & `@lid`), Mixing Directive AI, Lampiran Lokal/Drive, serta Label 2-arah WA Business.',
     quickSteps: [
-      'Pilih tab antrean di kiri ("Belum Dijawab" atau "Perlu Arahan") lalu klik chat.',
-      'Pilih mode di header chat: Auto (AI balas otomatis), Hybrid (AI buatkan draft), atau Manual.',
-      'Gunakan kolom Mixing Directive di bawah chat untuk memberi instruksi cepat ke AI sebelum kirim.',
-      'Klik ikon klip kertas (📎) di sebelah kotak pesan atau tombol "Lampiran" di kanan atas untuk kirim file dari Perangkat Lokal maupun Google Drive.',
+      'Mulai kerja dari tab utama "Belum Direspon" (terurut otomatis dari yang menunggu paling lama) sampai bersih (Inbox Zero).',
+      'Gunakan chip label di atas daftar chat (bisa pilih lebih dari 1 label atau "Tanpa Label"), kotak cari (nama / 08... / nama label), dan dropdown Urutkan.',
+      'Klik tombol "Sync" bila ada chat yang masih menampilkan nomor/ID agar nama tampilan & pemetaan +62/@lid ditarik ulang dari WhatsApp.',
+      'Di ruang chat: pilih mode Auto / Hybrid / Manual, ketik Mixing Directive AI atau lampirkan brosur (📎), lalu atur Stage & Label WA di panel Lead & AI Inspector.',
     ],
     useCases: [
       {
-        title: 'Kirim Brosur / Foto dari Perangkat Lokal (Folder Terakhir Otomatis)',
+        id: 'inbox-queue-filter',
+        featureBadge: 'Antrean, Filter & Sort',
+        keywords: [
+          'belum direspon',
+          'sudah direspon',
+          'tab',
+          'filter',
+          'label',
+          'tanpa label',
+          'search',
+          'cari',
+          'sort',
+          'urut',
+          'sla',
+          'inbox zero',
+        ],
+        title: 'Pisah Tab Belum/Sudah Direspon, Filter Multi-Label & Sorting SLA',
         situation:
-          'Pelanggan bertanya "Boleh kirim katalog harga dan foto produk yang warna hitam kak?".',
+          'Ada puluhan chat masuk sekaligus dan CS ingin fokus membalas chat berlabel tertentu tanpa tertukar dengan chat yang sudah dijawab.',
         steps: [
-          'Klik ikon klip kertas (📎) di sebelah kotak chat untuk membuka tab "Lampiran → Perangkat Lokal".',
-          'Pilih folder penyimpanan di PC (mis. Documents/Brosur) atau klik "Pilih via File Explorer" / drag-and-drop file ke panel.',
-          'Saat nanti membuka panel Lampiran lagi untuk pelanggan lain, WA-Gemini otomatis membuka kembali folder terakhir yang Anda gunakan.',
-          'Klik file gambar/PDF yang ingin dikirim, isi caption singkat, lalu klik "Kirim ke Pelanggan".',
+          'Pastikan tab utama berada di "Belum Direspon" (chip merah menunjukkan jumlah antrean yang menunggu respon CS/AI).',
+          'Klik 1 atau beberapa chip label (misalnya "hot lead" dan "follow up") — daftar otomatis menampilkan chat yang cocok dengan salah satu label pilihan.',
+          'Atau klik chip "Tanpa Label" untuk merapikan chat yang belum diklasifikasi, atau ketik nama label / nama customer / nomor "0812..." di kotak pencarian.',
+          'Gunakan dropdown Urutkan untuk mengurutkan berdasarkan "Menunggu Terlama (SLA)", "Prioritas Leads (Hot → Cold)", "Unread Terbanyak", atau "Nama A → Z".',
+          'Jika tab Belum Direspon sudah kosong (Inbox Zero), klik tombol cepat ke "Sudah Direspon" atau "Semua" untuk meninjau follow-up.',
         ],
         result:
-          'Gambar/PDF terkirim ke WhatsApp lengkap dengan preview di gelembung chat tanpa perlu mencari ulang foldernya.',
+          'CS tidak pernah melewatkan chat baru yang belum dibalas dan dapat memilah antrean berdasarkan label & prioritas dalam 1–2 klik.',
       },
       {
-        title: 'Mixing Directive: Nego Harga & Diskon Khusus',
+        id: 'inbox-modes-sync',
+        featureBadge: 'Mode AI & Sync Nama',
+        keywords: [
+          'sync',
+          'nama',
+          'lid',
+          '+62',
+          '08',
+          'auto',
+          'hybrid',
+          'manual',
+          'pause',
+          'tandai selesai',
+          'mode',
+        ],
+        title: 'Sync Nama Customer (+62 / @lid) & Kontrol Mode Auto / Hybrid / Manual',
         situation:
-          'Pelanggan minta potongan ongkir atau diskon beli 3 paket, sehingga AI mengeskalasi ke "Perlu Arahan".',
+          'Setelah baru scan QR, beberapa chat masih menampilkan nomor +62 atau Anda ingin mengontrol apakah AI membalas otomatis pada chat tertentu.',
         steps: [
-          'Ketik arahan singkat di kolom Mixing Directive, misalnya: "Kasih gratis ongkir jabodetabek kalau checkout hari ini".',
-          'Klik "Susun dengan AI". AI otomatis menulis balasan sopan mengikuti fakta Knowledge Base + arahan Anda.',
-          'Periksa draft hasilnya, edit bila perlu, lalu klik "Kirim".',
+          'Klik tombol "Sync" di bar filter Inbox (ketika WhatsApp terhubung) untuk menarik nama kontak, nama profil pushName, dan tautan nomor +62 dari akun @lid.',
+          'Pilih mode di header chat: AUTO (AI balas otomatis), HYBRID (AI siapkan draft untuk dicek CS), atau MANUAL (khusus balasan manusia).',
+          'Klik "Simpan Kontak WA" di header untuk menyimpan nomor baru ke buku alamat WhatsApp dengan format standar +62 Indonesia.',
+          'Jika chat cukup selesai tanpa membalas teks, klik "Tandai Selesai" agar otomatis berpindah ke tab "Sudah Direspon".',
         ],
         result:
-          'CS tidak perlu mengetik panjang dari nol, namun keputusan diskon tetap 100% di tangan supervisor.',
+          'Identitas customer tampil rapi dengan format +62 Indonesia, dan kendali AI per percakapan aman tanpa mengganggu balasan manual CS.',
       },
       {
-        title: 'Simpan Kontak Pelanggan Baru Langsung ke WhatsApp',
+        id: 'inbox-mixing-media',
+        featureBadge: 'Mixing AI & Lampiran',
+        keywords: [
+          'mixing',
+          'directive',
+          'ai',
+          'draft',
+          'diskon',
+          'lampiran',
+          'foto',
+          'pdf',
+          'drive',
+          'lokal',
+          'brosur',
+        ],
+        title: 'Mixing Directive AI (Co-Pilot) & Kirim Lampiran Lokal / Google Drive',
         situation:
-          'Ada prospek potensial masuk masih berupa nomor (+62812...) dan perlu disimpan agar tercatat di HP CS.',
+          'Pelanggan meminta diskon khusus dan contoh foto/katalog PDF produk sebelum checkout.',
         steps: [
-          'Klik tombol "Simpan Kontak WA" tepat di samping nomor HP pada header chat.',
-          'Isi Nama Kontak, Perusahaan (opsional), dan Catatan lalu klik "Simpan & Sync ke WhatsApp".',
+          'Ketik arahan singkat di kolom Mixing Directive (atau klik chip cepat seperti "💰 Tawarkan Promo"), misalnya: "Kasih free ongkir Jabodetabek khusus transfer hari ini".',
+          'Klik "Susun dengan AI": sistem merangkai balasan lengkap mengikuti fakta Knowledge Base RAG + persona Anda.',
+          'Untuk mengirim brosur/foto/video, klik ikon klip kertas (📎) "Lampiran" lalu pilih tab "Perangkat Lokal" (otomatis ingat folder terakhir) atau "Google Drive", pilih file, beri caption, dan klik "Kirim ke Pelanggan".',
         ],
         result:
-          'Kontak tersimpan ke buku alamat WhatsApp dan tetap terisolasi agar nama/nomor tidak masuk ke learning AI.',
+          'CS bekerja 3× lebih cepat dengan balasan akurat bersitasi brosur RAG dan lampiran media yang langsung terkirim ke WhatsApp.',
+      },
+      {
+        id: 'inbox-lead-labels',
+        featureBadge: 'Lead Inspector & Label WA',
+        keywords: [
+          'inspector',
+          'stage',
+          'label',
+          'tag',
+          'hot lead',
+          'label baru',
+          'wa business',
+          'whatsapp web',
+          'catatan',
+        ],
+        title: 'Pasang/Buat Label Kustom & Pantau Refleksi 2-Arah ke WhatsApp Web',
+        situation:
+          'Sedang melayani prospek di Inbox dan ingin langsung menandai sebagai "hot lead" agar muncul juga di aplikasi WhatsApp Business HP/Web.',
+        steps: [
+          'Lihat panel kanan "Lead & AI Inspector" → atur Stage Lead (otomatis terkunci bila diubah manual agar tidak diturunkan AI).',
+          'Pada bagian "Tags / Label Pelanggan (Sync WA)", klik pil label yang tersedia atau klik "+ Label Baru" untuk membuat label dengan nama & warna pilihan saat itu juga.',
+          'Label yang memiliki tanda sinkronisasi hijau ("✓ WA") otomatis dikirim ke akun WhatsApp Business sehingga label tersebut juga muncul di WhatsApp Web & HP CS.',
+        ],
+        result:
+          'Status prospek dan label tersinkron rapi antara WA-Gemini dan WhatsApp Business asli tanpa input ganda.',
       },
     ],
     tips: [
-      'Saat CS membalas manual di HP atau di panel ini pada chat bermode Auto, sistem otomatis menjeda mode chat menjadi Hybrid (jika Auto-Pause aktif) agar AI tidak menimpa percakapan Anda.',
+      'Saat CS membalas manual di HP atau Inbox pada chat bermode Auto, chat otomatis berpindah ke Hybrid (jika Auto-Pause aktif) agar AI tidak menimpa percakapan Anda.',
+      'Di dalam percakapan yang panjang, klik "Muat pesan lebih lama" di bagian atas timeline chat untuk membuka riwayat lama per halaman.',
     ],
   },
 
   trainer: {
     tab: 'trainer',
     title: 'Panduan Latih Persona AI',
-    subtitle: 'Tiru gaya bahasa CS terbaik secara anonim & aman',
+    subtitle: 'Tiru gaya bahasa CS terbaik dari contoh chat anonim & uji di Sandbox',
     summary:
-      'Ajari AI meniru gaya sapaan, empati, dan pola closing CS terbaik Anda menggunakan transkrip chat yang sudah disensor (anonim).',
+      'Ajari AI meniru nada bicara, sapaan hangat, dan cara menangani keberatan harga dari tim CS terbaik Anda menggunakan transkrip chat yang sudah disensor otomatis.',
     quickSteps: [
-      'Ambil sample chat bagus dari tombol "Ambil Sample Latih" di Inbox Chat atau paste chat manual.',
-      'Periksa hasil sensor otomatis (nama, nomor HP, email, rekening, dan kontak WA disensor).',
-      'Pilih Persona (atau buat baru), centang sample terbaik, lalu klik "Latih Persona".',
-      'Uji hasil persona di kotak "Sandbox Uji Coba" sebelah kanan sebelum dijadikan Default.',
+      'Ambil contoh chat bagus lewat tombol "Ambil Sample Latih" di Inbox Chat atau tempel percakapan di tab "Bank Sample Anonim".',
+      'Pastikan sensor otomatis (nama asli, nomor HP, email, kontak WA) sudah rapi menjadi placeholder anonim.',
+      'Buka tab "Latih Model Persona", pilih Persona (atau isi nama Persona baru), centang sample terbaik, lalu klik "Latih Persona".',
+      'Uji hasilnya di panel "Sandbox Uji Persona" pada tab Daftar Persona sebelum menekan "Jadikan Default".',
     ],
     useCases: [
       {
-        title: 'Mengkloning Gaya Closing CS Senior',
+        id: 'trainer-persona',
+        featureBadge: 'Manajemen Persona',
+        keywords: ['persona', 'default', 'prompt', 'tone', 'gaya', 'closing', 'latih ulang'],
+        title: 'Mengelola, Mengedit Prompt & Mengatur Persona Default Tim',
         situation:
-          'CS senior punya cara halus menangani pelanggan yang bilang "harganya mahal ya", ingin ditiru oleh AI.',
+          'Anda ingin tim memiliki Persona standar untuk chat ramah dan bisa menyesuaikan System Prompt secara halus.',
         steps: [
-          'Buka chat lama yang berhasil closing dari Inbox Chat → klik "Ambil Sample Latih".',
-          'Pastikan bagian nama & nomor HP berubah menjadi [NAMA_CUSTOMER] / [NO_HP], beri tag "objection" lalu simpan.',
-          'Buka menu "Latih Persona", pilih Persona utama, centang sample tersebut, lalu klik "Latih Persona".',
+          'Di tab "Daftar Persona", pilih kartu persona di kolom kiri untuk melihat Tone, Gaya Sapaan, Pola Closing, dan Penanganan Keberatan.',
+          'Jika perlu penyesuaian aturan kecil, edit kotak "System Prompt Terkompilasi" lalu klik "Simpan Prompt".',
+          'Klik "Jadikan Default" pada persona terbaik agar otomatis dipakai seluruh chat baru.',
         ],
         result:
-          'AI kini merespons keberatan harga dengan gaya ramah dan persuasif mirip CS senior Anda.',
+          'Seluruh balasan AI mengikuti gaya komunikasi merek toko Anda secara konsisten.',
       },
       {
-        title: 'Uji Coba Persona Sebelum Live ke Pelanggan',
+        id: 'trainer-anonymizer',
+        featureBadge: 'Sample & Anonimizer',
+        keywords: ['sample', 'anonim', 'sensor', 'import', 'paste', 'privasi', 'bank sample'],
+        title: 'Ekstrak & Anonimisasi Sample Chat Tanpa Membocorkan Data Customer',
         situation:
-          'Anda baru mengubah gaya bahasa menjadi lebih santai dan ingin memastikan tidak terlalu berlebihan.',
+          'Ada riwayat chat closing terbaik yang mengandung nama customer asli, nomor HP, atau info transfer.',
         steps: [
-          'Di panel Sandbox menu Latih Persona, ketik contoh pertanyaan sulit: "Kok mahal banget sih di sini?"',
-          'Klik "Uji Balasan" dan lihat draft jawaban serta referensi brosur RAG yang dipakai.',
+          'Buka tab "Bank Sample Anonim", tempel potongan dialog Customer/Admin (atau gunakan "Ambil Sample Latih" di Inbox).',
+          'Klik "Proses & Preview Anonimisasi" — pastikan nama, nomor HP, email, dan kontak WA sudah tersensor menjadi [NAMA_CUSTOMER] / [NO_HP].',
+          'Pilih kategori skenario (greeting / pricing / objection / closing) lalu simpan ke Bank Sample.',
         ],
         result:
-          'Anda bisa mengevaluasi dan menyempurnakan prompt persona tanpa mengganggu pelanggan sungguhan.',
+          'Contoh percakapan berkualitas tersimpan aman untuk melatih AI tanpa risiko data pribadi customer ikut dipelajari.',
+      },
+      {
+        id: 'trainer-sandbox',
+        featureBadge: 'Sandbox Uji Balas',
+        keywords: ['sandbox', 'uji', 'tes', 'keberatan', 'rag', 'few-shot'],
+        title: 'Uji Gaya Bahasa & Referensi RAG di Sandbox Sebelum Live',
+        situation:
+          'Anda baru melatih ulang Persona dan ingin memeriksa kualitas jawabannya terhadap pelanggan yang menawar harga.',
+        steps: [
+          'Pilih persona di tab "Daftar Persona", lalu gulir ke kartu "Sandbox Uji Persona".',
+          'Ketik simulasi chat sulit (mis. "Kak, ini harganya mahal banget ya, ada diskon?"), lalu klik "Uji Balas".',
+          'Periksa teks balasan, jumlah few-shot sample yang dirujuk, dan sitasi brosur RAG yang terpakai.',
+        ],
+        result:
+          'Kualitas jawaban terverifikasi aman dan persuasif sebelum dipakai ke nomor WhatsApp pelanggan asli.',
       },
     ],
     tips: [
-      'Cukup kumpulkan 5–10 contoh percakapan terbaik per skenario (sapaan, tanya harga, komplain, closing) untuk hasil AI yang konsisten.',
+      'Cukup siapkan 5–10 contoh sample terbaik per skenario (sapaan, tanya harga, keberatan, closing) untuk hasil Persona yang paling konsisten.',
     ],
   },
 
   leads: {
     tab: 'leads',
-    title: 'Panduan Leads & CRM',
-    subtitle: 'Kelola stage funnel, tag pelanggan & export CSV',
+    title: 'Panduan Leads CRM & Label WA Business',
+    subtitle: 'Kelola stage funnel, label kustom 2-arah WA Business, filter/sort & CSV',
     summary:
-      'Lihat seluruh prospek berdasarkan tahap pembelian (New, Cold, Warm, Hot, Negotiation, Closed Won/Lost) dan unduh laporan CSV untuk tim sales.',
+      'Pusat pengelolaan prospek dari pertama chat sampai Closing. Buat label kustom berwarna dengan refleksi 2-arah ke akun WhatsApp Business, saring beberapa label sekaligus, urutkan prioritas prospek, dan ekspor laporan CSV.',
     quickSteps: [
-      'Gunakan filter Stage, Label/Tag, atau kotak pencarian untuk menyaring prospek.',
-      'Ubah dropdown Stage secara manual bila ada update status dari luar WhatsApp (otomatis terkunci agar tidak diubah AI).',
-      'Tambah atau hapus Label/Tag warna di panel atas sesuai kebutuhan kampanye toko.',
-      'Klik "Export Leads CSV" di kanan atas untuk mengunduh rekap Excel/Spreadsheet.',
+      'Buat, edit nama/warna, atau hapus label di panel "Kelola Label / Tags Leads" (otomatis disinkronkan jika terhubung ke WhatsApp Business).',
+      'Gunakan tombol "Sync ke WA" jika ingin menarik label dari WhatsApp Business atau mendorong ulang label lokal yang tertunda.',
+      'Pasang atau lepas label ke tiap prospek langsung dari chip "+ Label" pada kartu prospek atau dari Lead Inspector Inbox.',
+      'Gunakan Filter Stage, Filter Multi-Label / "Tanpa Label", Pengurutan (Sorting), dan tombol "Export Leads CSV" untuk rekap.',
     ],
     useCases: [
       {
-        title: 'Follow-Up Massal Prospek "Hot Lead" Akhir Minggu',
+        id: 'leads-wa-labels',
+        featureBadge: 'Label Kustom & Sync WA',
+        keywords: [
+          'label',
+          'tag',
+          'kustom',
+          'custom',
+          'warna',
+          'sync',
+          'wa business',
+          'whatsapp',
+          '2-arah',
+          'hot lead',
+        ],
+        title: 'Buat Label Kustom & Sinkronkan 2-Arah ke WhatsApp Web / Business',
         situation:
-          'Akhir minggu Anda ingin mengecek siapa saja pelanggan yang sudah siap bayar tapi belum transfer.',
+          'Tim CS ingin menambah label khusus toko seperti "hot lead", "Menunggu Transfer", atau "Reseller VIP" agar muncul di WA-Gemini sekaligus di WhatsApp Web/HP.',
         steps: [
-          'Pilih filter Stage = "Hot" atau tag "Siap Closing".',
-          'Lihat ringkasan minat produk & estimasi budget di setiap baris.',
-          'Klik tombol buka chat di baris pelanggan tersebut untuk mengirim pengingat promo di Inbox Chat.',
+          'Di panel "Kelola Label / Tags Leads", ketik nama label baru, pilih warna (tersedia 20 warna palet resmi WhatsApp), lalu klik "Tambah Label".',
+          'Untuk mengubah nama/warna label yang sudah ada, klik ikon edit pada chip label; perubahan otomatis tersinkron ke WA Business.',
+          'Pada baris prospek di bawah, klik "+ Label" atau centang label "hot lead" — label tersebut otomatis terpasang di akun chat customer pada WhatsApp Web Anda.',
+          'Jika sempat membuat label saat WhatsApp sedang putus atau baru membuat label langsung di HP, klik tombol "Sync ke WA" untuk menyamakan dua arah.',
         ],
         result:
-          'Tidak ada prospek hangat yang terlupakan dan peluang closing mingguan meningkat.',
+          'Seluruh label prospek di WA-Gemini (misalnya "hot lead") tetap muncul identik di WhatsApp Web dan aplikasi HP WhatsApp Business.',
       },
       {
-        title: 'Laporan Bulanan Tim Marketing / Manajemen',
+        id: 'leads-filter-export',
+        featureBadge: 'Filter, Sort & Export CSV',
+        keywords: ['filter', 'sort', 'urut', 'csv', 'export', 'excel', 'tanpa label', 'hot', 'stage'],
+        title: 'Filter Multi-Label, Urutkan Prospek & Export Laporan CSV',
         situation:
-          'Manajer meminta data berapa prospek masuk bulan ini dan produk apa yang paling banyak diminati.',
+          'Akhir pekan Supervisor ingin menindaklanjuti semua prospek berlabel "hot lead" / "Negosiasi" sekaligus menyerahkan rekap ke manajemen.',
         steps: [
-          'Atur filter ke "Semua" lalu klik tombol "Export Leads CSV".',
-          'Buka file `.csv` di Microsoft Excel atau Google Sheets.',
+          'Klik chip beberapa label di bar filter (atau "Tanpa Label" untuk mengecek prospek yang belum dikelompokkan) dan pilih Stage bila perlu.',
+          'Pilih urutan pada dropdown Urutkan ("Update Terbaru", "Prioritas Stage Hot → New", "Nama A → Z", atau "Budget Tertinggi").',
+          'Klik tombol Chat untuk membuka percakapan di Inbox, atau klik "Export Leads CSV" di kanan atas untuk mengunduh laporan ke Excel/Google Sheets.',
         ],
         result:
-          'Seluruh data nomor, stage, minat, budget, dan catatan sales siap diolah menjadi laporan.',
+          'Daftar prospek terfilter presisi, tidak ada peluang closing yang tertinggal, dan laporan mingguan siap dalam sekali klik.',
       },
     ],
     tips: [
-      'Mengubah Stage secara manual di Leads CRM atau Lead Inspector otomatis mengunci stage tersebut sehingga AI tidak akan menurunkan/mengubah labelnya.',
+      'Catatan penting: Fitur Label native pada WhatsApp Web/HP hanya didukung oleh akun WhatsApp Business. Pada WA Personal biasa, label tetap bekerja penuh di dalam CRM WA-Gemini dengan badge "WA Personal (Lokal)".',
+      'Mengubah Stage Lead secara manual otomatis mengunci stage tersebut agar AI tidak menurunkannya.',
     ],
   },
 
   contacts: {
     tab: 'contacts',
-    title: 'Panduan Kontak WhatsApp',
-    subtitle: 'Simpan & sync buku alamat WA tanpa masuk ke learning AI',
+    title: 'Panduan Kontak WhatsApp (+62 & Privasi)',
+    subtitle: 'Normalisasi +62 otomatis, Sync Nama WA, resolusi @lid & isolasi privasi AI',
     summary:
-      'Kelola kontak WhatsApp tim CS secara 2 arah (sync ke buku alamat HP utama WhatsApp), sekaligus dijamin terisolasi penuh agar data pribadi kontak tidak pernah dipelajari AI.',
+      'Simpan dan rapikan buku alamat pelanggan/reseller dengan format nomor Indonesia standar (+62), sinkronisasi nama tampilan WhatsApp Web + akun @lid, ekspor ke vCard (.vcf), dan jaminan penuh bahwa data kontak terisolasi dari training AI.',
     quickSteps: [
-      'Isi Nama Lengkap & Nomor WhatsApp (mis. 0812xxx atau 62812xxx) di form kiri lalu klik Simpan.',
-      'Jika WhatsApp sedang terhubung, kontak otomatis sync ke HP; jika offline, klik "Sinkronkan Pending" saat sudah terhubung.',
-      'Gunakan tombol "Chat" di sebelah kontak untuk langsung membuka ruang percakapan di Inbox.',
-      'Klik "Export .vcf" bila ingin memindahkan seluruh kontak ke HP atau Google Contacts sekaligus.',
+      'Masukkan nomor lokal format "0812..." atau "812..." maupun "62812..." — sistem otomatis menormalkannya ke kode wilayah Indonesia +62.',
+      'Klik "Sync Nama dari WA" untuk menarik nama kontak & profil terbaru dari WhatsApp serta memperbarui nama chat yang masih berupa nomor atau @lid.',
+      'Klik "Sinkronkan Pending" bila ada kontak yang dibuat saat WhatsApp sedang offline agar tersimpan ke buku alamat HP.',
+      'Gunakan "Export .vcf" untuk mengunduh semua kontak ke buku alamat HP/Google Contacts dalam sekali klik.',
     ],
     useCases: [
       {
-        title: 'Catat Nomor Reseller / Klien Baru Sebelum Chat',
+        id: 'contacts-sync-62',
+        featureBadge: 'Sync Nama & Format +62',
+        keywords: ['+62', '08', 'indonesia', 'kode wilayah', 'sync', 'nama', 'lid', 'vcf', 'export'],
+        title: 'Sync Nama Customer WA, Resolusi @lid & Normalisasi Nomor +62',
         situation:
-          'Sales mendapat kartu nama klien baru dari pameran dan ingin langsung menyimpan serta menghubungi lewat WA.',
+          'Saat baru menarik riwayat chat, beberapa pelanggan tampil dengan format nomor mentah atau ID @lid dan Anda ingin nama aslinya muncul rapi dengan format +62.',
         steps: [
-          'Masukkan Nama, Nomor WA (format 08... otomatis dirapikan ke 62...), Perusahaan, dan Email.',
-          'Klik "Simpan sebagai Kontak WhatsApp".',
-          'Klik tombol "Chat" di daftar kontak untuk langsung menyapa di Inbox Chat.',
+          'Pastikan WhatsApp terhubung, lalu klik "Sync Nama dari WA" di kanan atas menu Kontak WA (atau tombol "Sync" di Inbox).',
+          'Sistem mencocokkan data kontak Google/WA, nama profil WhatsApp, dan peta identitas @lid ↔ nomor +62.',
+          'Saat menambah kontak baru dengan mengetik "081234567890", sistem otomatis mengganti awalan 0 menjadi "6281234567890" dan menampilkannya rapi sebagai "+62 812-3456-7890".',
         ],
         result:
-          'Kontak muncul di daftar WhatsApp HP CS dan chat di Inbox otomatis menampilkan nama resmi klien.',
+          'Daftar kontak dan seluruh chat di Inbox tampil dengan nama asli pelanggan dan nomor berstandar kode negara Indonesia (+62).',
       },
       {
-        title: 'Menjaga Privasi Kontak VIP dari Training AI',
+        id: 'contacts-privacy',
+        featureBadge: 'Kontak CRM & Firewall Privasi',
+        keywords: ['privasi', 'isolasi', 'firewall', 'sensor', 'tambah kontak', 'vip', 'training'],
+        title: 'Menambah Kontak VIP dengan Jaminan Isolasi dari Learning AI',
         situation:
-          'Klien korporat memiliki nama pejabat & email sensitif yang tidak boleh dipelajari oleh LLM AI.',
+          'Anda perlu menyimpan nama pejabat/klien VIP beserta perusahaan dan emailnya tanpa khawatir data tersebut ikut masuk ke memori atau RAG AI.',
         steps: [
-          'Simpan kontak seperti biasa di menu Kontak WA.',
-          'Jika suatu hari chat dengan klien tersebut diambil jadi sample latih, sistem firewall otomatis menyensor nama, nomor HP, nama perusahaan, dan email kontak.',
+          'Isi Nama Lengkap, Nomor WA, Perusahaan, dan Email pada form "Tambah Kontak Baru", lalu klik "Simpan sebagai Kontak WhatsApp".',
+          'Saat chat klien tersebut dipantau atau dijadikan sample latih, Privacy Firewall otomatis menyensor seluruh data kontak (nama, nomor HP, perusahaan, email).',
         ],
         result:
-          'Kontak tetap sinkron dengan WhatsApp CS, namun data identitasnya 100% steril dari learning AI dan Knowledge Base.',
+          'Buku alamat CS sinkron 2 arah ke WhatsApp dan terorganisir rapi, namun data sensitif klien 100% steril dari LLM AI.',
       },
     ],
     tips: [
-      'Badge "Pending Sync" akan otomatis berubah menjadi "Synced WA" begitu koneksi WhatsApp di menu Tautkan WhatsApp aktif.',
+      'Jika Anda mengetik nomor "08..." saat mencari atau menambah kontak, WA-Gemini otomatis memadankannya dengan nomor "+628..." di database.',
     ],
   },
 
   knowledge: {
     tab: 'knowledge',
     title: 'Panduan Knowledge Base (RAG)',
-    subtitle: 'Sumber fakta harga, katalog PDF, stok & FAQ resmi toko',
+    subtitle: 'Dokumen lokal, Playbook teks & Sumber Eksternal URL / API / Webhook',
     summary:
-      'Semua jawaban AI mengenai harga, spesifikasi produk, ongkir, dan syarat promo berasal dari dokumen yang Anda unggah di sini — bukan karangan AI.',
+      'Semua fakta harga, promo, stok, SOP, dan syarat layanan yang dikutip AI saat membalas pelanggan berasal dari Knowledge Base RAG. Selain upload PDF/TXT/MD dan catatan manual, Anda kini dapat menarik dan menyinkronkan data langsung dari URL website/dokumen, REST API endpoint, maupun Webhook realtime.',
     quickSteps: [
-      'Pilih kategori dokumen (Katalog Produk, FAQ, Aturan Promo, atau Kebijakan Toko).',
-      'Upload file `.pdf`, `.txt`, atau `.md`, atau buat catatan teks cepat langsung di kanan.',
-      'Tunggu proses pemotongan & indexing selesai.',
-      'Uji pertanyaan di kotak "Uji Pencarian RAG" di bagian bawah untuk memastikan informasi ditemukan.',
+      'Upload file `.pdf`, `.txt`, atau `.md` atau tulis catatan cepat di bagian atas.',
+      'Untuk data dinamis dari web, katalog online, ERP/CRM, atau sistem internal kantor, buka panel "Tarik Sumber Data Eksternal ke RAG (URL / API / Webhook)".',
+      'Gunakan tombol "Sync Sekarang" untuk menarik ulang pembaruan harga/stok dari URL atau API kapan saja.',
+      'Uji pertanyaan pelanggan di panel "Uji Pencarian RAG" di bagian bawah untuk memastikan fakta terbaca akurat.',
     ],
     useCases: [
       {
-        title: 'Update Katalog Promo Bulanan dalam 1 Menit',
+        id: 'knowledge-upload',
+        featureBadge: 'Upload File & Playbook',
+        keywords: ['upload', 'pdf', 'txt', 'md', 'markdown', 'catatan', 'brosur', 'katalog'],
+        title: 'Upload Brosur PDF/TXT/MD & Tambah Catatan FAQ Cepat',
         situation:
-          'Bulan baru dimulai dan ada file PDF harga promo terbaru dari tim marketing.',
+          'Ada daftar harga PDF bulanan dari tim marketing dan informasi jadwal pengiriman libur yang harus segera dijawab AI.',
         steps: [
-          'Hapus PDF katalog promo bulan lalu agar AI tidak memberi harga lama.',
-          'Pilih kategori "Promo" → upload PDF katalog terbaru.',
-          'Ketik "harga promo bulan ini" di kotak Uji Pencarian RAG untuk memastikan potongan teks terbaca rapi.',
+          'Pilih kategori data (mis. Katalog Produk & Harga atau Promo & Diskon), lalu pilih file `.pdf`, `.txt`, atau `.md` (maks. 15 MB).',
+          'Untuk info cepat tanpa membuat PDF, gunakan form "Tambah Catatan / Playbook Cepat", beri judul dan tulis poin faktanya, lalu klik "Simpan & Indeks ke RAG".',
+          'Hapus dokumen lama yang sudah kedaluwarsa agar AI tidak mengutip harga bulan lalu.',
         ],
         result:
-          'Saat pelanggan bertanya harga promo di WhatsApp, AI langsung menjawab harga baru beserta badge sitasi brosur.',
+          'Dalam hitungan detik dokumen terpecah (chunking) dan terindeks sehingga AI siap mengutip info terbaru lengkap dengan sitasi.',
       },
       {
-        title: 'Menambahkan FAQ Dadakan (Tanpa Bikin File PDF)',
+        id: 'knowledge-external-sources',
+        featureBadge: 'URL, API Endpoint & Webhook',
+        keywords: [
+          'url',
+          'website',
+          'html',
+          'api',
+          'endpoint',
+          'bearer',
+          'token',
+          'basic',
+          'header',
+          'parameter',
+          'query',
+          'webhook',
+          'hmac',
+          'secret',
+          'json',
+          'replace',
+          'append',
+        ],
+        title: 'Tarik Data RAG dari URL Web, API Endpoint (Bearer/Auth/Param) & Webhook',
         situation:
-          'Banyak pelanggan menanyakan jadwal pengiriman khusus libur nasional.',
+          'Data katalog produk, promo, atau stok tersimpan di halaman website, Google Docs/PDF publik, REST API ERP/toko, atau sistem backend yang siap mendorong update via webhook.',
         steps: [
-          'Gunakan form "Tambah Catatan Pengetahuan" di sebelah kanan.',
-          'Isi judul "Jadwal Pengiriman Libur", pilih kategori FAQ, tulis aturan singkatnya, lalu Simpan.',
+          'Pada panel "Tarik Sumber Data Eksternal ke RAG":',
+          '• Tab **Tarik URL**: masukkan URL halaman web (`https://...` atau link PDF/JSON/TXT), pilih kategori & mode (Replace agar dokumen lama diperbarui otomatis), lalu klik Simpan & Tarik Data.',
+          '• Tab **API Endpoint**: pilih Method (GET/POST/PUT), isi Query Parameter, pilih tipe Autentikasi (**Tanpa Auth**, **Bearer Token**, **API Key di Header/Query**, **Basic Auth**, atau **Custom Headers JSON**), isi Body JSON bila POST, dan opsional **JSON Data Path** (mis. `data.items`) agar hanya field penting yang diindeks.',
+          '• Tab **Webhook Push**: buat endpoint webhook unik siap pakai (`/api/knowledge/webhook/:slug`) lengkap dengan Auth (**Bearer**, **X-Webhook-Secret**, **Query `?secret=`**, atau **HMAC-SHA256**), salin URL & secret-nya ke sistem pengirim (mis. n8n/Zapier/ERP), dan pilih mode Replace atau Append.',
         ],
         result:
-          'AI langsung mengetahui jadwal terbaru tanpa Anda perlu repot membuat dokumen Word/PDF terlebih dahulu.',
+          'Knowledge Base RAG selalu mutakhir mengikuti website, API backend, atau notifikasi webhook realtime tanpa CS perlu upload PDF berulang kali.',
+      },
+      {
+        id: 'knowledge-rag-test',
+        featureBadge: 'Retrieval Tester',
+        keywords: ['uji', 'tes', 'test', 'retrieval', 'skor', 'pencarian', 'rag'],
+        title: 'Uji Pencarian RAG Sebelum Dipakai Menjawab Pelanggan',
+        situation:
+          'Anda baru mengunggah brosur atau menarik API katalog baru dan ingin memastikan AI menemukan jawaban yang tepat.',
+        steps: [
+          'Gulir ke kartu "Uji Pencarian RAG (Retrieval Tester)" di bawah panel sumber.',
+          'Ketik contoh pertanyaan pelanggan, misalnya: "berapa harga paket pro dan apakah ada promo?" lalu klik "Uji RAG".',
+          'Periksa daftar potongan dokumen (chunk) yang muncul dan skor kemiripannya.',
+        ],
+        result:
+          'Anda langsung tahu apakah informasi penting sudah terindeks dengan benar atau perlu diperjelas di dokumen sumber.',
       },
     ],
     tips: [
-      'Hindari mengunggah PDF hasil scan foto yang tidak bisa diblok teksnya; gunakan PDF ekspor langsung atau salin teks pentingnya ke format TXT/MD.',
+      'Untuk URL/API yang isinya sering berubah (mis. daftar stok harian), gunakan mode "Ganti (Replace)" agar chunk lama otomatis tergantikan oleh tarikan terbaru tanpa menumpuk data ganda.',
+      'Jika mengunggah PDF, pastikan PDF berisi teks asli (bukan gambar hasil scan kamera) agar sistem dapat mengekstrak teksnya secara akurat.',
     ],
   },
 
   whatsapp: {
     tab: 'whatsapp',
     title: 'Panduan Tautkan WhatsApp & Simulator',
-    subtitle: 'Scan QR WhatsApp bisnis & tes AI tanpa nomor sungguhan',
+    subtitle: 'Scan QR, Full History Sync, Reset Sesi QR & Simulator Chat',
     summary:
-      'Hubungkan akun WhatsApp tim Anda via QR Code (seperti WhatsApp Web), serta uji coba alur balasan AI lewat Simulator Chat sebelum dipakai ke pelanggan asli.',
+      'Hubungkan akun WhatsApp tim Anda via QR Code dengan sinkronisasi penuh riwayat chat bertahap (tanpa memicu AI membalas chat lama), lengkap dengan diagnostik error koneksi (408/428/405), tombol Reset Sesi QR, dan Simulator uji tanpa HP.',
     quickSteps: [
-      'Klik tombol "Buat QR / Hubungkan WhatsApp" lalu scan QR menggunakan aplikasi WhatsApp di HP (Perangkat Tertaut).',
-      'Tunggu hingga status berubah menjadi hijau "Terhubung".',
-      'Gunakan panel Simulator di sisi kanan untuk mengetes bagaimana AI membalas chat calon pembeli.',
-      'Klik "Buka di Inbox" dari Simulator untuk melatih alur Mixing Directive & kirim Media Drive.',
+      'Klik "Tampilkan QR Code" lalu pindai dari HP CS: WhatsApp → Titik Tiga / Pengaturan → Perangkat Tertaut → Tautkan Perangkat.',
+      'Jika QR gagal muncul atau muncul kode error (408 / 428 / 405), periksa Status Diagnostik Koneksi lalu klik "Reset Sesi & Buat QR Baru".',
+      'Setelah status hijau "CONNECTED", pantau indikator History Sync yang memuat seluruh chat & pesan ke Inbox secara bertahap.',
+      'Gunakan "Simulator Pesan Customer" di kanan untuk mengetes alur AI, RAG, & label sebelum memakai nomor sungguhan.',
     ],
     useCases: [
       {
-        title: 'Menghubungkan Akun WhatsApp CS di Awal Setup',
+        id: 'whatsapp-qr-reset',
+        featureBadge: 'QR Pairing, Sync & Reset Sesi',
+        keywords: [
+          'qr',
+          'scan',
+          'reset',
+          'sesi',
+          '408',
+          '428',
+          '405',
+          'timeout',
+          'terminated',
+          'history',
+          'sync',
+          'tautkan',
+        ],
+        title: 'Tautkan QR WhatsApp, Full History Sync & Reset Sesi saat Error 408/428/405',
         situation:
-          'Aplikasi baru pertama kali dipasang di komputer CS.',
+          'Ingin menautkan perangkat baru atau muncul kendala "Koneksi terputus (kode 408 / 428 / 405)" sehingga QR code belum muncul.',
         steps: [
-          'Buka WhatsApp di HP CS → ketuk ikon titik tiga (Android) / Pengaturan (iPhone) → Perangkat Tertaut → Tautkan Perangkat.',
-          'Arahkan kamera ke QR Code yang tampil di layar WA-Gemini.',
+          'Klik "Tampilkan QR Code" — sistem akan mengambil versi WhatsApp Web terbaru (prioritas IPv4 stabil) dan menampilkan QR dalam 1–3 detik.',
+          'Jika koneksi sempat terputus atau sesi lama korup (error 408 timeout / 428 terminated / 401 logged out), pastikan internet PC tidak memblokir `web.whatsapp.com`, lalu klik tombol **"Reset Sesi & Buat QR Baru"**.',
+          'Setelah scan berhasil, biarkan proses **History Sync** berjalan di background: seluruh daftar chat lama & pesannya masuk ke Inbox Chat secara bertahap dan aman (AI tidak akan membalas chat masa lalu).',
         ],
         result:
-          'Status langsung "Terhubung", kontak buku alamat tersinkron, dan pesan baru otomatis masuk ke Inbox Chat.',
+          'Koneksi WhatsApp tersambung stabil, riwayat chat lama langsung bisa dicari dan dikelola di Inbox, serta sesi login tersimpan otomatis.',
       },
       {
-        title: 'Uji Alur Eskalasi AI Sebelum Live ke Pelanggan Asli',
+        id: 'whatsapp-simulator',
+        featureBadge: 'Simulator Customer',
+        keywords: ['simulator', 'tes', 'simulasi', 'tanpa hp', 'eskalasi', 'uji'],
+        title: 'Uji Alur AI, Draft Hybrid & Label Leads di Simulator (Tanpa HP)',
         situation:
-          'Anda ingin memastikan jika pelanggan marah/komplain, AI tidak menjawab sembarangan melainkan langsung eskalasi ke Supervisor.',
+          'Anda ingin memastikan respons AI terhadap pertanyaan promo atau komplain customer bekerja tepat sebelum menghubungkan nomor WhatsApp kantor.',
         steps: [
-          'Isi kolom Simulator di kanan dengan nama tester dan pesan: "Barang saya rusak, saya mau minta refund sekarang!".',
-          'Klik "Kirim Simulasi" lalu buka chat-nya di Inbox Chat.',
+          'Di panel kanan "Simulator Pesan Customer", isi Nomor HP simulasi (format 628... atau 08...), Nama Customer, dan isi pesan uji (mis. komplain atau tanya harga).',
+          'Klik "Kirim Simulasi" → sistem memproses chat persis seperti pesan WhatsApp asli.',
+          'Klik "Buka Chat Ini di Inbox" untuk melihat posisi tab (Belum Direspon / Perlu Arahan), draft AI, sitasi RAG, dan tag otomatis.',
         ],
         result:
-          'Terlihat chat masuk ke tab "Perlu Arahan" dengan draft sopan menunggu persetujuan supervisor, bukan langsung terkirim otomatis.',
+          'Tim dapat melatih dan menguji skenario penjualan maupun komplain tanpa risiko mengganggu pelanggan sungguhan.',
       },
     ],
     tips: [
-      'Jangan menutup paksa aplikasi saat scan QR berlangsung. Setelah terhubung sekali, sesi tersimpan otomatis sehingga login berikutnya langsung tersambung.',
+      'Setelah satu kali berhasil scan QR, sesi tersimpan otomatis di folder data lokal sehingga saat aplikasi dijalankan ulang besok Anda langsung terhubung tanpa scan ulang.',
     ],
   },
 
   settings: {
     tab: 'settings',
-    title: 'Panduan Pengaturan AI (LLM & Keamanan)',
-    subtitle: 'Pilih mesin AI (9Router / Gemini / ChatGPT / Claude) & jeda balas',
+    title: 'Panduan Pengaturan AI & Keamanan',
+    subtitle: '9Router Gateway, BYOK Multi-LLM (Gemini/ChatGPT/Claude) & Guardrails',
     summary:
-      'Atur otak AI yang digunakan (mendukung 9Router tanpa risiko limit/ban serta BYOK API Key pribadi) dan aturan pengaman seperti jeda ketik & Auto-Pause.',
+      'Konfigurasikan mesin AI pilihan Anda — mendukung 9Router Gateway lokal/LAN maupun API Key pribadi (Gemini, OpenAI, Claude) yang tersimpan lokal — serta atur pengaman operasional seperti Auto-Pause dan Debounce.',
     quickSteps: [
-      'Pilih Provider AI aktif: direkomendasikan 9Router (gratis/multi-provider lokal) atau BYOK Gemini / OpenAI / Claude.',
-      'Klik "Cek Model 9Router" lalu klik "Test Koneksi API" sampai muncul status OK.',
-      'Atur "Debounce (ms)" (mis. 2500 ms) agar AI menunggu pelanggan selesai mengetik beberapa chat berturut-turut.',
-      'Aktifkan "Auto-Pause saat Human Membalas" & "Abaikan Chat Grup" untuk operasional aman.',
+      'Pilih Provider AI aktif: 9Router (direkomendasikan untuk gateway lokal/LAN) atau Gemini / OpenAI / Claude (BYOK).',
+      'Klik "Test Koneksi" sampai muncul status hijau Berhasil beserta latensi (ms).',
+      'Atur "Mode Otomatisasi & Guardrails" (mode default chat baru, Debounce 2500–3500 ms, Auto-Pause saat human membalas, Abaikan Grup).',
+      'Lengkapi "Identitas Bisnis & Playbook Closing" lalu klik "Simpan Pengaturan".',
     ],
     useCases: [
       {
-        title: 'Pindah Model AI Saat Kuota / Limit Tercapai',
+        id: 'settings-provider',
+        featureBadge: 'Provider AI & 9Router',
+        keywords: ['9router', 'gemini', 'openai', 'chatgpt', 'claude', 'api key', 'byok', 'model', 'test koneksi'],
+        title: 'Hubungkan 9Router / BYOK API Key & Pindah Model saat Limit',
         situation:
-          'Model AI utama di 9Router sedang lambat atau kehabisan kuota di jam sibuk.',
+          'Menghubungkan WA-Gemini ke server 9Router kantor atau mengganti model AI saat jam sibuk.',
         steps: [
-          'Buka menu Pengaturan AI → pada bagian 9Router klik "Muat Daftar Model".',
-          'Pilih model alternatif yang tersedia atau pindah sementara ke tab Gemini / ChatGPT menggunakan API key Anda.',
-          'Klik "Test Koneksi API" → pastikan hijau OK → klik "Simpan Pengaturan".',
+          'Untuk **9Router**: pastikan 9Router berjalan (default `http://localhost:20128/v1` atau IP PC server kantor `http://IP-SERVER:20128/v1`), lalu klik **"Muat Daftar Model"** dan pilih model/combo.',
+          'Untuk **BYOK** (Gemini / ChatGPT / Claude): pilih radio providernya dan masukkan API Key Anda (disimpan aman terenkripsi/lokal di SQLite perangkat ini).',
+          'Klik **"Test Koneksi"**, pastikan muncul hasil **Berhasil**, lalu klik **"Simpan Pengaturan"**.',
         ],
         result:
-          'Tim CS langsung kembali dibantu AI dalam kurang dari 1 menit tanpa mengganggu chat yang sedang berjalan.',
+          'Mesin AI aktif terhubung dan tim CS siap dibantu drafting serta auto-reply di seluruh percakapan.',
       },
       {
-        title: 'Mencegah AI Membalas Pesan Terpotong-potong',
+        id: 'settings-safety',
+        featureBadge: 'Keamanan & Debounce',
+        keywords: ['debounce', 'auto-pause', 'grup', 'guardrail', 'spam', 'hybrid', 'aman'],
+        title: 'Mencegah Chat Terpotong (Debounce) & Mengamankan Percakapan CS',
         situation:
-          'Pelanggan biasa mengetik 3 pesan terpisah: "Halo kak" → "Mau tanya" → "Harga paket A berapa?".',
+          'Pelanggan mengetik pesan terpecah ("Halo kak" → "Mau tanya" → "Harga berapa?") atau CS sering mengambil alih chat secara manual.',
         steps: [
-          'Pastikan nilai Debounce diset di 2500–3500 ms.',
-          'Simpan pengaturan.',
+          'Pada bagian "Mode Otomatisasi & Guardrails", atur **Debounce Pesan Beruntun** di kisaran `2500`–`3500` ms.',
+          'Pastikan **"Auto-Pause saat Human Membalas"** aktif (AI otomatis pause ke Hybrid bila CS membalas dari HP/Inbox) dan **"Abaikan Chat Grup"** aktif.',
+          'Klik **"Simpan Pengaturan"**.',
         ],
         result:
-          'AI menunggu 2,5–3,5 detik sampai pesan beruntun selesai masuk, lalu membalas sekaligus dengan 1 jawaban utuh.',
+          'AI menunggu pelanggan selesai mengetik rentetan pesan sebelum merangkai 1 jawaban utuh, dan tidak pernah ikut nimbrung di chat grup maupun menimpa balasan manual CS.',
       },
     ],
     tips: [
-      'Gunakan fitur "Abaikan Chat Grup" agar AI sales tidak tiba-tiba ikut membalas percakapan di grup internal atau grup komunitas.',
+      'Gunakan mode default "Hybrid" pada hari-hari pertama operasional agar tim CS terbiasa memeriksa draft AI sebelum beralih ke "Auto" untuk pertanyaan rutin.',
     ],
   },
 
   guide: {
     tab: 'guide',
-    title: 'Panduan Setup, Drive & Update',
-    subtitle: 'Checklist kesiapan, Google Drive Workspace, Update App & Windows CS',
+    title: 'Panduan Setup, Google Drive & Windows',
+    subtitle: 'Checklist 5 langkah, Google Drive Workspace, Update App & Tray/Port Windows',
     summary:
-      'Pusat instalasi awal dan pemeliharaan: periksa kelengkapan 5 langkah setup, hubungkan Google Drive Workspace, set Folder Default Media, cek pembaruan aplikasi, dan lihat panduan Windows.',
+      'Pusat penyiapan awal dan pemeliharaan aplikasi: cek kesiapan 5 komponen utama, hubungkan Google Drive Workspace tim CS, pantau pembaruan rilis GitHub, serta ikuti panduan instalasi Windows `.exe` termasuk pengaturan URL/Port Startup & System Tray.',
     quickSteps: [
-      'Cek tab "Checklist Setup" sampai seluruh 5 indikator bercentang hijau.',
-      'Di tab "Google Drive Workspace", upload client_secret.json (cukup sekali), klik "Sign in with Google", lalu klik "Buat Folder WA-Gemini-Workspace Otomatis" & pilih Folder Default Media Sales.',
-      'Di tab "Cek Update Repo", klik "Cek Update Sekarang" bila ada versi baru dari GitHub.',
-      'Buka tab "Panduan Windows CS" untuk membagikan cara install 1-klik ke PC tim CS baru.',
+      'Pastikan seluruh 5 langkah pada tab "Checklist Setup" sudah bercentang hijau.',
+      'Hubungkan Google Sign-In pada tab "Google Drive Workspace", buat/pilih folder Workspace, dan pilih Folder Default Media Sales.',
+      'Cek pembaruan aplikasi kapan saja di tab "Cek Update Repo".',
+      'Di PC Windows CS, manfaatkan Splash Form / menu System Tray "Ganti URL / Port Server..." bila port 3001 bentrok atau perlu terhubung ke server kantor.',
     ],
     useCases: [
       {
-        title: 'Setup PC Laptop CS Baru dalam 5 Menit',
+        id: 'guide-checklist',
+        featureBadge: 'Checklist & Operasional',
+        keywords: ['checklist', 'setup', 'awal', 'hari pertama', 'operasional', 'siap'],
+        title: 'Menyiapkan WA-Gemini dari Nol sampai Siap Pakai CS',
         situation:
-          'Ada anggota tim CS baru yang baru dibelikan laptop Windows dan harus segera memakai WA-Gemini.',
+          'Baru menginstal WA-Gemini di laptop tim CS baru dan ingin memastikan semua bagian siap digunakan.',
         steps: [
-          'Kirim file installer `WA-Gemini-Setup-x64.exe` (atau jalankan `WA-Gemini-QuickInstall.cmd`) ke laptop CS baru.',
-          'Di menu Setup & Update → tab Google Drive Workspace, upload `client_secret.json` lalu klik "Sign in with Google" dengan akun Google Workspace tim.',
-          'Pilih Shared Drive / Root Folder tim lalu klik Sinkronkan untuk menarik seluruh brosur RAG dan Persona AI tim.',
+          'Buka tab **Checklist Setup** dan ikuti urutan 1 s/d 5: AI Provider → Google Drive → Knowledge RAG → Tautkan WhatsApp → Latih Persona (opsional).',
+          'Klik tombol aksi di setiap langkah hingga indikator lingkaran berubah menjadi centang hijau.',
+          'Ikuti ringkasan "Panduan Operasional Harian" di bagian bawah checklist bersama tim CS.',
         ],
         result:
-          'Laptop CS baru langsung memiliki brosur produk, gaya bicara AI, dan akses folder media promosi yang seragam dengan tim.',
+          'Dalam kurang dari 10 menit seluruh tim CS memiliki setup standar dan seragam.',
       },
       {
-        title: 'Backup & Sinkronkan Folder Media Sales Tim',
+        id: 'guide-gdrive',
+        featureBadge: 'Google Drive Workspace',
+        keywords: ['drive', 'gdrive', 'oauth', 'client_secret', 'backup', 'archive', 'media sales', 'sync'],
+        title: 'Sinkronisasi RAG, Persona, Backup SQLite & Media Sales via Google Drive',
         situation:
-          'Tim desain baru saja mengupload puluhan foto dan video produk promo ke Google Drive kantor.',
+          'Tim membutuhkan satu folder bersama di Google Drive untuk berbagi brosur RAG, materi foto/video promo, dan backup database otomatis.',
         steps: [
-          'Buka tab "Google Drive Workspace" → lihat bagian "Folder Default Media Sales".',
-          'Arahkan ke folder desain promo tersebut lalu klik "Jadikan Folder Default".',
-          'Aktifkan juga Auto-Sync 24 Jam agar database SQLite dan Leads CSV ter-backup otomatis ke folder Backups/ Drive.',
+          'Buka tab **"Google Drive Workspace"** → jika belum tersambung, impor file `client_secret_*.json` (bila belum tersedia bawaan) lalu klik **"Sign in with Google"**.',
+          'Klik **"Buat Otomatis"** untuk membuat folder `WA-Gemini-Workspace` beserta 5 subfolder (`Knowledge-RAG/`, `Personas-Samples/`, `Backups/`, `Chat-Archives/`, `Media-Sales/`).',
+          'Pada kartu **"Folder Default Media Sales"**, pilih folder desain promo agar tim CS bisa langsung melampirkan foto/video dari panel **Lampiran → Google Drive** di Inbox.',
+          'Atur jadwal **Auto-Sync 6 atau 24 Jam** agar database chat (`wa-gemini.db`) & Leads CSV ter-backup aman ke Drive.',
         ],
         result:
-          'Saat tim CS membuka Inbox Chat → tab Media Drive, seluruh materi promo terbaru langsung siap kirim.',
+          'Materi brosur & media tim selalu seragam di setiap laptop CS dan database harian aman ter-backup otomatis ke Google Drive.',
+      },
+      {
+        id: 'guide-windows-update',
+        featureBadge: 'Windows .exe, Port & Auto-Update',
+        keywords: [
+          'windows',
+          'exe',
+          'installer',
+          'portable',
+          'port',
+          'url',
+          'splash',
+          'tray',
+          'update',
+          'appdata',
+          'bentrok',
+        ],
+        title: 'Instalasi .exe, Intervensi URL/Port Startup, System Tray & Update Aplikasi',
+        situation:
+          'Menjalankan aplikasi Windows `.exe` di laptop CS — termasuk ketika port `3001` sedang dipakai aplikasi lain, ingin menghubungkan ke server kantor, atau memperbarui versi aplikasi.',
+        steps: [
+          'Install `WA-Gemini-Setup-<versi>-x64.exe` (atau jalankan `WA-Gemini-Portable-<versi>-x64.exe` tanpa install). Jika SmartScreen muncul, klik **More info → Run anyway**.',
+          'Jika saat startup port default `3001` terpakai atau server lambat merespons, jendela splash otomatis menawarkan **rekomendasi port kosong** serta **Form Intervensi URL / Port** (untuk menjalankan di port lokal lain atau mengarahkan UI desktop ke alamat server LAN kantor).',
+          'Saat aplikasi berjalan di background (atau ditutup ke `X`), klik kanan ikon **WA-Gemini di Windows System Tray** → pilih **"Ganti URL / Port Server..."** kapan saja tanpa edit file konfigurasi.',
+          'Untuk update versi: buka tab **"Cek Update Repo" → "Cek Update Sekarang"** → klik **"Download & Install Update (.exe)"**. Database & sesi WA di `%APPDATA%\\WA-Gemini\\data` otomatis ter-backup dan tetap aman.',
+        ],
+        result:
+          'Tim CS bisa menginstal, mengatasi bentrok port secara visual, mengganti server via System Tray, dan update ke versi baru tanpa bantuan teknisi/CMD.',
       },
     ],
     tips: [
-      'Seluruh database chat lokal (wa-gemini.db) dan kredensial tetap aman tersimpan di folder data terpisah saat Anda melakukan upgrade versi aplikasi.',
+      'Seluruh database chat lokal (wa-gemini.db), kredensial, dan sesi login WhatsApp tersimpan di `%APPDATA%\\WA-Gemini\\data` (terpisah dari folder program) sehingga tidak pernah hilang saat upgrade versi.',
     ],
   },
 };

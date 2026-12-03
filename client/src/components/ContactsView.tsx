@@ -15,7 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatIndonesianPhone, normalizeIndonesianWaNumber } from '../lib/phone';
 import type { SavedContact, WhatsAppStatus } from '../types';
+import { GuideHelpButton } from './GuideHelpButton';
 
 interface ContactsViewProps {
   onOpenChat: (jid: string) => void;
@@ -149,7 +151,13 @@ export function ContactsView({ onOpenChat, refreshSignal, waStatus }: ContactsVi
   };
 
   const handleDelete = async (contact: SavedContact) => {
-    if (!window.confirm(`Hapus kontak "${contact.full_name}" (+${contact.phone})?`)) return;
+    if (
+      !window.confirm(
+        `Hapus kontak "${contact.full_name}" (${formatIndonesianPhone(contact.phone, contact.jid)})?`,
+      )
+    ) {
+      return;
+    }
     setError(null);
     try {
       await api.deleteContact(contact.jid, true);
@@ -178,6 +186,11 @@ export function ContactsView({ onOpenChat, refreshSignal, waStatus }: ContactsVi
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <GuideHelpButton
+              tab="contacts"
+              topicId="contacts-sync-62"
+              label="Panduan Kontak & +62"
+            />
             <button
               type="button"
               onClick={() => void handleSyncPending()}
@@ -202,17 +215,25 @@ export function ContactsView({ onOpenChat, refreshSignal, waStatus }: ContactsVi
         </div>
 
         {/* Privacy Firewall Banner */}
-        <div className="flex items-start gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs text-indigo-950">
-          <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
-          <div>
-            <p className="font-bold">Isolasi Privasi Aktif: Kontak Terpisah dari Learning LLM AI</p>
-            <p className="mt-0.5 text-indigo-800">
-              Data kontak yang disimpan di sini disinkronkan 2 arah dengan WhatsApp (via{' '}
-              <code>addOrEditContact</code>), namun <strong>tidak pernah</strong> dimasukkan ke RAG
-              Knowledge Base, prompt balasan AI, maupun data latih Persona AI. Nama, nomor HP,
-              perusahaan, dan email kontak otomatis disensor sebelum masuk ke trainer.
-            </p>
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs text-indigo-950">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
+            <div>
+              <p className="font-bold">Isolasi Privasi Aktif: Kontak Terpisah dari Learning LLM AI</p>
+              <p className="mt-0.5 text-indigo-800">
+                Data kontak yang disimpan di sini disinkronkan 2 arah dengan WhatsApp (via{' '}
+                <code>addOrEditContact</code>), namun <strong>tidak pernah</strong> dimasukkan ke RAG
+                Knowledge Base, prompt balasan AI, maupun data latih Persona AI. Nama, nomor HP,
+                perusahaan, dan email kontak otomatis disensor sebelum masuk ke trainer.
+              </p>
+            </div>
           </div>
+          <GuideHelpButton
+            tab="contacts"
+            topicId="contacts-privacy"
+            compact
+            label="Panduan Privasi"
+          />
         </div>
 
         {(notice || error) && (
@@ -279,6 +300,15 @@ export function ContactsView({ onOpenChat, refreshSignal, waStatus }: ContactsVi
                 placeholder="081234567890 atau 6281234567890"
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm disabled:bg-slate-100 focus:border-emerald-500 focus:outline-none"
               />
+              {phone.trim() && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Format WA Indonesia:{' '}
+                  <span className="font-semibold text-emerald-700">
+                    {formatIndonesianPhone(phone)}
+                  </span>{' '}
+                  (disimpan sebagai <code>{normalizeIndonesianWaNumber(phone) || '-'}</code>)
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -426,7 +456,7 @@ export function ContactsView({ onOpenChat, refreshSignal, waStatus }: ContactsVi
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-slate-600">
-                        +{c.phone}
+                        {formatIndonesianPhone(c.phone, c.jid)}
                         {c.company ? ` · ${c.company}` : ''}
                         {c.email ? ` · ${c.email}` : ''}
                       </p>

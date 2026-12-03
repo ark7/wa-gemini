@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { DashboardSummary, LeadStage, WhatsAppStatus } from '../types';
 import type { NavTab } from './Sidebar';
+import { GuideHelpButton } from './GuideHelpButton';
 
 interface DashboardViewProps {
   summary: DashboardSummary | null;
@@ -58,7 +59,8 @@ export function DashboardView({
               Pantau antrean belum dijawab, eskalasi supervisor, funnel leads, dan performa AI.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <GuideHelpButton tab="dashboard" label="Panduan Menu" />
             <button
               onClick={() => onNavigate('guide')}
               className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
@@ -138,8 +140,16 @@ export function DashboardView({
         {/* Funnel + AI Breakdown */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="font-semibold text-slate-900">Funnel Pelabelan Leads</h3>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h3 className="font-semibold text-slate-900">Funnel Pelabelan Leads</h3>
+                <GuideHelpButton
+                  tab="dashboard"
+                  topicId="dashboard-funnel"
+                  compact
+                  label="Panduan Funnel"
+                />
+              </div>
               <button
                 onClick={() => onNavigate('leads')}
                 className="text-xs font-medium text-emerald-600 hover:underline"
@@ -237,11 +247,19 @@ export function DashboardView({
 
         {/* Priority Unanswered Queue */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="mb-4 flex items-center justify-between">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="font-semibold text-slate-900">
-                Antrean Prioritas: Belum Dijawab & Eskalasi Supervisor
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-semibold text-slate-900">
+                  Antrean Prioritas: Belum Dijawab & Eskalasi Supervisor
+                </h3>
+                <GuideHelpButton
+                  tab="dashboard"
+                  topicId="dashboard-sla"
+                  compact
+                  label="Panduan SLA"
+                />
+              </div>
               <p className="text-xs text-slate-500">
                 Klik langsung untuk memberi arahan mixing directive atau membalas customer.
               </p>

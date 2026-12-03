@@ -1,19 +1,50 @@
 const fs = require('node:fs');
-const http = require('node:http');
 const path = require('node:path');
 const { spawn, execSync } = require('node:child_process');
-const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  dialog,
+  ipcMain,
+  nativeImage,
+  session,
+  shell,
+} = require('electron');
+const {
+  DEFAULT_SERVER_URL,
+  checkHealthUrl,
+  loadDesktopConfig,
+  parseServerUrl,
+  probePortStatus,
+  saveDesktopConfig,
+  scanRecommendedUrls,
+} = require('./url-helper.cjs');
 
-const PORT = 3001;
-const HOST = '127.0.0.1';
-const APP_URL = `http://localhost:${PORT}`;
-const HEALTH_URL = `http://${HOST}:${PORT}/api/health`;
+// Ensure local loopback URLs bypass system VPN/proxy rules on Windows
+app.commandLine.appendSwitch('proxy-bypass-list', '<-loopback>');
 
 let mainWindow = null;
 let tray = null;
 let serverProcess = null;
+let serverSpawnError = null;
 let isQuitting = false;
 let logStream = null;
+let bootstrapRunId = 0;
+let triedFallbackThisLoad = false;
+
+let activeServer = parseServerUrl(DEFAULT_SERVER_URL);
+const recentLogs = [];
+
+let bootstrapState = {
+  phase: 'starting',
+  message: 'Menyiapkan server & koneksi WhatsApp AI Sales...',
+  error: '',
+  serverUrl: activeServer.url,
+  showIntervention: false,
+  logs: [],
+};
 
 function resolveBundleDir() {
   if (app.isPackaged) {
@@ -40,39 +71,95 @@ function rotateLogIfNeeded(logPath) {
   }
 }
 
-function checkHealth() {
-  return new Promise((resolve) => {
-    const req = http.get(HEALTH_URL, { timeout: 1500 }, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
-    });
-    req.on('error', () => resolve(false));
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(false);
-    });
-  });
+function appendRecentLog(text) {
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter(Boolean);
+  for (const line of lines) {
+    recentLogs.push(line);
+    if (recentLogs.length > 35) {
+      recentLogs.shift();
+    }
+  }
 }
 
-async function waitForServerReady(maxWaitMs = 25000) {
+function broadcastBootstrapState(patch) {
+  bootstrapState = {
+    ...bootstrapState,
+    ...patch,
+    serverUrl: activeServer.url,
+    logs: [...recentLogs],
+  };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop:bootstrap-status', bootstrapState);
+  }
+}
+
+function isSplashLoaded() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const current = mainWindow.webContents.getURL() || '';
+  return current.includes('splash.html');
+}
+
+async function openSplashScreen(patch) {
+  broadcastBootstrapState(patch);
+  if (mainWindow && !mainWindow.isDestroyed() && !isSplashLoaded()) {
+    await mainWindow.loadFile(path.join(__dirname, 'splash.html'));
+    mainWindow.webContents.send('desktop:bootstrap-status', bootstrapState);
+  }
+}
+
+async function checkServerHealthy(serverInfo) {
+  if (await checkHealthUrl(serverInfo.healthUrl)) {
+    return serverInfo.url;
+  }
+  if (serverInfo.fallbackHealthUrl && (await checkHealthUrl(serverInfo.fallbackHealthUrl))) {
+    return serverInfo.fallbackUrl;
+  }
+  return null;
+}
+
+async function waitForServerReady(serverInfo, runId, maxWaitMs = 35000) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < maxWaitMs) {
-    if (await checkHealth()) {
-      return true;
+    if (runId !== bootstrapRunId) {
+      return { ok: false, aborted: true, resolvedUrl: null };
     }
-    if (serverProcess && serverProcess.exitCode !== null) {
-      return false;
+    const resolvedUrl = await checkServerHealthy(serverInfo);
+    if (resolvedUrl) {
+      return { ok: true, aborted: false, resolvedUrl };
     }
-    await new Promise((r) => setTimeout(r, 350));
+    if (serverSpawnError) {
+      return { ok: false, aborted: false, resolvedUrl: null, reason: serverSpawnError };
+    }
+    if (serverInfo.isLocal && serverProcess && serverProcess.exitCode !== null) {
+      return {
+        ok: false,
+        aborted: false,
+        resolvedUrl: null,
+        reason: `Server backend berhenti mendadak (exit code: ${serverProcess.exitCode}).`,
+      };
+    }
+    await new Promise((r) => setTimeout(r, 400));
   }
-  return false;
+  return {
+    ok: false,
+    aborted: false,
+    resolvedUrl: null,
+    reason: `Server tidak merespons di ${serverInfo.healthUrl} dalam ${Math.round(maxWaitMs / 1000)} detik.`,
+  };
 }
 
-function startBackendServer() {
+function startBackendServer(targetServer) {
+  if (!targetServer.isLocal) {
+    return;
+  }
   if (serverProcess && serverProcess.exitCode === null) {
     return;
   }
 
+  serverSpawnError = null;
   const bundleDir = resolveBundleDir();
   const dataDir = resolveDataDir();
   const logFile = getLogFilePath(dataDir);
@@ -110,11 +197,14 @@ function startBackendServer() {
     WA_GEMINI_DESKTOP_VARIANT: process.env.PORTABLE_EXECUTABLE_DIR ? 'portable' : 'nsis',
     WA_GEMINI_PORTABLE_DIR: process.env.PORTABLE_EXECUTABLE_DIR || '',
     WA_GEMINI_UPDATER_TOKEN_PATH: path.join(bundleDir, 'config', 'updater-token.json'),
-    HOST,
-    PORT: String(PORT),
+    HOST: targetServer.bindHost,
+    PORT: String(targetServer.port),
   };
 
-  logStream.write(`\n[${new Date().toISOString()}] Starting WA-Gemini server (${nodeExe})...\n`);
+  const startLine = `[${new Date().toISOString()}] Starting WA-Gemini server (${nodeExe}) at ${targetServer.url}...`;
+  logStream.write(`\n${startLine}\n`);
+  appendRecentLog(startLine);
+
   serverProcess = spawn(nodeExe, [serverEntry], {
     cwd: path.join(bundleDir, 'server'),
     env,
@@ -122,12 +212,25 @@ function startBackendServer() {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
-  serverProcess.stdout?.on('data', (chunk) => logStream?.write(chunk));
-  serverProcess.stderr?.on('data', (chunk) => logStream?.write(chunk));
+  serverProcess.on('error', (err) => {
+    const msg = `Gagal menjalankan runtime Node (${nodeExe}): ${err.message}`;
+    serverSpawnError = msg;
+    logStream?.write(`${msg}\n`);
+    appendRecentLog(msg);
+  });
+
+  serverProcess.stdout?.on('data', (chunk) => {
+    logStream?.write(chunk);
+    appendRecentLog(chunk.toString('utf8'));
+  });
+  serverProcess.stderr?.on('data', (chunk) => {
+    logStream?.write(chunk);
+    appendRecentLog(chunk.toString('utf8'));
+  });
   serverProcess.on('exit', (code, signal) => {
-    logStream?.write(
-      `[${new Date().toISOString()}] Server exited (code=${code}, signal=${signal})\n`,
-    );
+    const exitLine = `[${new Date().toISOString()}] Server exited (code=${code}, signal=${signal})`;
+    logStream?.write(`${exitLine}\n`);
+    appendRecentLog(exitLine);
     if (code === 42 && !isQuitting) {
       logStream?.write('[Update] Server requested app quit to run Windows installer.\n');
       isQuitting = true;
@@ -167,33 +270,11 @@ function stopBackendServer() {
   serverProcess = null;
 }
 
-function createSplashHtml() {
-  return (
-    'data:text/html;charset=utf-8,' +
-    encodeURIComponent(`<!doctype html>
-<html>
-<head><meta charset="utf-8"><title>WA-Gemini</title>
-<style>
-  body { margin:0; font-family: "Segoe UI", system-ui, sans-serif; background:#f8fafc; color:#0f172a;
-         display:flex; height:100vh; align-items:center; justify-content:center; }
-  .card { background:#fff; border:1px solid #e2e8f0; border-radius:20px; padding:32px 40px;
-          box-shadow:0 10px 30px rgba(15,23,42,.08); text-align:center; max-width:360px; }
-  .badge { width:52px; height:52px; border-radius:16px; background:#059669; color:#fff;
-           display:inline-flex; align-items:center; justify-content:center; font-size:24px;
-           font-weight:700; margin-bottom:14px; }
-  h1 { margin:0 0 6px; font-size:20px; }
-  p { margin:0; font-size:13px; color:#475569; }
-</style>
-</head>
-<body>
-  <div class="card">
-    <div class="badge">W</div>
-    <h1>WA-Gemini</h1>
-    <p>Menyiapkan server & koneksi WhatsApp AI Sales...</p>
-  </div>
-</body>
-</html>`)
-  );
+function isAllowedAppUrl(targetUrl) {
+  if (targetUrl.startsWith('file://')) return true;
+  if (targetUrl.startsWith(activeServer.url)) return true;
+  if (activeServer.fallbackUrl && targetUrl.startsWith(activeServer.fallbackUrl)) return true;
+  return false;
 }
 
 function getAppIcon() {
@@ -226,10 +307,10 @@ function createMainWindow() {
     },
   });
 
-  mainWindow.loadURL(createSplashHtml());
+  mainWindow.loadFile(path.join(__dirname, 'splash.html')).catch(() => {});
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url.startsWith(APP_URL)) {
+    if (!isAllowedAppUrl(url)) {
       shell.openExternal(url).catch(() => {});
       return { action: 'deny' };
     }
@@ -238,11 +319,34 @@ function createMainWindow() {
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
-      if (!url.startsWith(APP_URL) && !url.startsWith(`http://${HOST}:${PORT}`)) {
+      if (!isAllowedAppUrl(url)) {
         event.preventDefault();
         shell.openExternal(url).catch(() => {});
       }
     }
+  });
+
+  mainWindow.webContents.on('did-fail-load', async (_event, errorCode, errorDescription, validatedUrl) => {
+    // Ignore aborted navigations (-3) or internal splash file errors
+    if (errorCode === -3 || !validatedUrl || validatedUrl.startsWith('file://')) {
+      return;
+    }
+    if (!triedFallbackThisLoad && activeServer.fallbackUrl && !validatedUrl.startsWith(activeServer.fallbackUrl)) {
+      triedFallbackThisLoad = true;
+      try {
+        await mainWindow.loadURL(activeServer.fallbackUrl);
+        return;
+      } catch {
+        // fall through to intervention screen
+      }
+    }
+
+    await openSplashScreen({
+      phase: 'error',
+      showIntervention: true,
+      message: 'Gagal memuat antarmuka WA-Gemini.',
+      error: `Gagal membuka ${validatedUrl} (${errorDescription || `code ${errorCode}`}). Silakan pilih URL / port alternatif atau coba lagi.`,
+    });
   });
 
   mainWindow.on('close', (event) => {
@@ -253,13 +357,8 @@ function createMainWindow() {
   });
 }
 
-function createTray() {
-  const icon = getAppIcon();
-  if (!icon) return;
-
-  tray = new Tray(icon);
-  tray.setToolTip('WA-Gemini - WhatsApp AI Sales & Supervisor');
-
+function refreshTrayMenu() {
+  if (!tray) return;
   const contextMenu = Menu.buildFromTemplate([
     {
       label: 'Buka Jendela WA-Gemini',
@@ -272,21 +371,33 @@ function createTray() {
       },
     },
     {
-      label: 'Buka di Browser (http://localhost:3001)',
+      label: `Buka di Browser (${activeServer.url})`,
       click: () => {
-        shell.openExternal(APP_URL).catch(() => {});
+        shell.openExternal(activeServer.url).catch(() => {});
       },
     },
     { type: 'separator' },
     {
+      label: 'Ganti URL / Port Server...',
+      click: async () => {
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+        await openSplashScreen({
+          phase: 'intervene',
+          showIntervention: true,
+          message: `Saat ini terhubung ke ${activeServer.url}. Pilih port kosong atau ubah URL di bawah.`,
+          error: '',
+        });
+      },
+    },
+    {
       label: 'Restart Server WA-Gemini',
       click: async () => {
         stopBackendServer();
-        startBackendServer();
-        await waitForServerReady();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.loadURL(APP_URL);
-        }
+        await bootstrapAndConnect();
       },
     },
     {
@@ -308,12 +419,175 @@ function createTray() {
   ]);
 
   tray.setContextMenu(contextMenu);
+}
+
+function createTray() {
+  const icon = getAppIcon();
+  if (!icon) return;
+
+  tray = new Tray(icon);
+  tray.setToolTip('WA-Gemini - WhatsApp AI Sales & Supervisor');
+  refreshTrayMenu();
+
   tray.on('double-click', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
     }
+  });
+}
+
+async function bootstrapAndConnect(options = {}) {
+  const runId = ++bootstrapRunId;
+  const serverInfo = activeServer;
+  triedFallbackThisLoad = false;
+
+  await openSplashScreen({
+    phase: 'starting',
+    showIntervention: Boolean(options.forceShowIntervention),
+    message: serverInfo.isLocal
+      ? `Menyiapkan server lokal di ${serverInfo.url}...`
+      : `Menghubungkan ke server ${serverInfo.url}...`,
+    error: '',
+  });
+
+  const slowHintTimer = setTimeout(() => {
+    if (runId === bootstrapRunId && bootstrapState.phase !== 'ready') {
+      broadcastBootstrapState({
+        showIntervention: true,
+        message: `Masih menunggu respon ${serverInfo.url}... Anda bisa tunggu atau ganti port di bawah.`,
+      });
+    }
+  }, 5000);
+
+  try {
+    let targetLoadUrl = await checkServerHealthy(serverInfo);
+
+    if (!targetLoadUrl) {
+      if (serverInfo.isLocal) {
+        const portStatus = await probePortStatus(serverInfo.port, serverInfo.bindHost);
+        if (runId !== bootstrapRunId) return;
+
+        if (portStatus === 'occupied') {
+          broadcastBootstrapState({
+            phase: 'error',
+            showIntervention: true,
+            message: `Port ${serverInfo.port} sedang terpakai aplikasi lain.`,
+            error: `Port ${serverInfo.port} sudah digunakan oleh program lain di komputer ini. Pilih port kosong pada daftar rekomendasi di bawah (mis. 3002) lalu klik "Pakai".`,
+          });
+          return;
+        }
+
+        if (portStatus === 'free') {
+          startBackendServer(serverInfo);
+        }
+      }
+
+      broadcastBootstrapState({
+        phase: 'connecting',
+        message: `Menunggu server siap di ${serverInfo.url}...`,
+      });
+
+      const waitRes = await waitForServerReady(serverInfo, runId, 35000);
+      if (waitRes.aborted || runId !== bootstrapRunId) return;
+
+      if (!waitRes.ok) {
+        broadcastBootstrapState({
+          phase: 'error',
+          showIntervention: true,
+          message: 'Server gagal merespons tepat waktu.',
+          error:
+            waitRes.reason ||
+            `Server backend gagal merespons di ${serverInfo.healthUrl}. Pilih URL/port alternatif atau periksa log di bawah.`,
+        });
+        return;
+      }
+
+      targetLoadUrl = waitRes.resolvedUrl || serverInfo.url;
+    }
+
+    if (runId !== bootstrapRunId) return;
+
+    broadcastBootstrapState({
+      phase: 'ready',
+      showIntervention: false,
+      message: 'Server siap! Membuka dashboard WA-Gemini...',
+      error: '',
+    });
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        await mainWindow.loadURL(targetLoadUrl);
+      } catch (err) {
+        if (serverInfo.fallbackUrl && targetLoadUrl !== serverInfo.fallbackUrl) {
+          triedFallbackThisLoad = true;
+          await mainWindow.loadURL(serverInfo.fallbackUrl);
+        } else {
+          throw err;
+        }
+      }
+    }
+  } catch (err) {
+    if (runId !== bootstrapRunId) return;
+    await openSplashScreen({
+      phase: 'error',
+      showIntervention: true,
+      message: 'Terjadi kendala saat menyiapkan WA-Gemini.',
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    clearTimeout(slowHintTimer);
+  }
+}
+
+function registerIpcHandlers() {
+  ipcMain.handle('desktop:get-bootstrap-state', () => bootstrapState);
+
+  ipcMain.handle('desktop:scan-urls', async () => {
+    return scanRecommendedUrls();
+  });
+
+  ipcMain.handle('desktop:apply-server-url', async (_event, rawUrl) => {
+    try {
+      const nextServer = parseServerUrl(rawUrl);
+      const dataDir = resolveDataDir();
+      saveDesktopConfig(dataDir, { serverUrl: nextServer.url });
+      stopBackendServer();
+      activeServer = nextServer;
+      refreshTrayMenu();
+      void bootstrapAndConnect();
+      return { ok: true, serverUrl: nextServer.url };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'URL server tidak valid.',
+      };
+    }
+  });
+
+  ipcMain.handle('desktop:retry-connect', async () => {
+    stopBackendServer();
+    void bootstrapAndConnect();
+    return { ok: true };
+  });
+
+  ipcMain.handle('desktop:open-in-browser', async (_event, targetUrl) => {
+    try {
+      const parsed = parseServerUrl(targetUrl || activeServer.url);
+      await shell.openExternal(parsed.url);
+      return { ok: true };
+    } catch {
+      await shell.openExternal(activeServer.url);
+      return { ok: true };
+    }
+  });
+
+  ipcMain.handle('desktop:open-log-folder', async () => {
+    const dataDir = resolveDataDir();
+    fs.mkdirSync(dataDir, { recursive: true });
+    await shell.openPath(dataDir);
+    return { ok: true };
   });
 }
 
@@ -330,32 +604,22 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    await session.defaultSession
+      .setProxy({ proxyBypassRules: 'localhost,127.0.0.1,::1' })
+      .catch(() => {});
+
+    try {
+      const cfg = loadDesktopConfig(resolveDataDir());
+      activeServer = parseServerUrl(cfg.serverUrl);
+    } catch {
+      activeServer = parseServerUrl(DEFAULT_SERVER_URL);
+    }
+
+    registerIpcHandlers();
     createMainWindow();
     createTray();
 
-    try {
-      const alreadyAlive = await checkHealth();
-      if (!alreadyAlive) {
-        startBackendServer();
-      }
-      const ready = await waitForServerReady(25000);
-      if (ready) {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          await mainWindow.loadURL(APP_URL);
-        }
-      } else {
-        const logFile = getLogFilePath(resolveDataDir());
-        dialog.showErrorBox(
-          'WA-Gemini Gagal Start',
-          `Server backend gagal merespons di ${HEALTH_URL}.\nSilakan periksa log di:\n${logFile}`,
-        );
-      }
-    } catch (err) {
-      dialog.showErrorBox(
-        'WA-Gemini Error',
-        err instanceof Error ? err.message : String(err),
-      );
-    }
+    void bootstrapAndConnect();
   });
 
   app.on('before-quit', () => {

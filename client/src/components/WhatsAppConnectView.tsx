@@ -1,27 +1,33 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Loader2,
   LogOut,
   MessageSquarePlus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Smartphone,
   WifiOff,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatIndonesianPhone } from '../lib/phone';
 import type { WhatsAppStatus } from '../types';
+import { GuideHelpButton } from './GuideHelpButton';
 
 interface WhatsAppConnectViewProps {
   waStatus: WhatsAppStatus;
   onStatusChange: (status: WhatsAppStatus) => void;
   onOpenChat: (jid: string) => void;
+  onOpenInbox?: () => void;
 }
 
 export function WhatsAppConnectView({
   waStatus,
   onStatusChange,
   onOpenChat,
+  onOpenInbox,
 }: WhatsAppConnectViewProps) {
   const [loading, setLoading] = useState(false);
   const [simPhone, setSimPhone] = useState('6281299887766');
@@ -67,6 +73,19 @@ export function WhatsAppConnectView({
     }
   };
 
+  const handleResetSession = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await api.resetWhatsappSession();
+      onStatusChange(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mereset sesi WhatsApp');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSimulate = async (e: FormEvent) => {
     e.preventDefault();
     if (!simPhone.trim() || !simName.trim() || !simText.trim()) return;
@@ -92,12 +111,19 @@ export function WhatsAppConnectView({
   return (
     <div className="h-full overflow-y-auto p-6">
       <div className="mx-auto max-w-5xl space-y-6">
-        <div>
-          <h2 className="text-2xl font-bold text-slate-900">Tautkan WhatsApp Web</h2>
-          <p className="text-sm text-slate-500">
-            Scan QR Code dari aplikasi WhatsApp di HP Anda agar AI dan Supervisor bisa membaca &
-            membalas pesan secara real-time.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-2xl font-bold text-slate-900">Tautkan WhatsApp Web</h2>
+            <p className="text-sm text-slate-500">
+              Scan QR Code dari aplikasi WhatsApp di HP Anda agar AI dan Supervisor bisa membaca &amp;
+              membalas pesan secara real-time.
+            </p>
+          </div>
+          <GuideHelpButton
+            tab="whatsapp"
+            topicId="whatsapp-qr-reset"
+            label="Panduan QR & Reset Sesi"
+          />
         </div>
 
         {error && (
@@ -134,12 +160,43 @@ export function WhatsAppConnectView({
                   <div>
                     <p className="text-lg font-bold text-slate-900">WhatsApp Web Terhubung</p>
                     <p className="text-sm text-slate-600">
-                      Akun: <strong>{waStatus.account.name}</strong> (+{waStatus.account.phone})
+                      Akun: <strong>{waStatus.account.name}</strong> (
+                      {formatIndonesianPhone(waStatus.account.phone)})
                     </p>
                   </div>
                   <p className="text-xs text-slate-500">
-                    Sesi tersimpan otomatis. Pesan pribadi masuk akan diproses di Inbox Chat.
+                    Sesi tersimpan otomatis. Riwayat chat & pesan baru langsung masuk ke Inbox Chat.
                   </p>
+                  {waStatus.historySync &&
+                    (waStatus.historySync.syncing || waStatus.historySync.syncedChats > 0) && (
+                      <div className="mx-auto max-w-sm rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                        {waStatus.historySync.syncing ? (
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                            Menyinkronkan riwayat chat...{' '}
+                            {waStatus.historySync.progress !== null
+                              ? `${waStatus.historySync.progress}% · `
+                              : ''}
+                            {waStatus.historySync.syncedChats} chat,{' '}
+                            {waStatus.historySync.syncedMessages} pesan
+                          </span>
+                        ) : (
+                          <span className="font-medium">
+                            Sinkronisasi selesai: {waStatus.historySync.syncedChats} chat,{' '}
+                            {waStatus.historySync.syncedMessages} pesan dimuat
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  {onOpenInbox && (
+                    <button
+                      type="button"
+                      onClick={onOpenInbox}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      Buka Inbox Chat
+                    </button>
+                  )}
                 </div>
               ) : waStatus.qrDataUrl ? (
                 <div className="space-y-3 text-center">
@@ -162,27 +219,49 @@ export function WhatsAppConnectView({
                 <div className="space-y-3 py-10 text-center">
                   <WifiOff className="mx-auto h-10 w-10 text-slate-400" />
                   <p className="text-sm text-slate-600">Belum terhubung ke WhatsApp Web.</p>
-                  {waStatus.lastError && (
-                    <p className="text-xs text-rose-600">{waStatus.lastError}</p>
-                  )}
                 </div>
               )}
             </div>
 
+            {waStatus.status !== 'connected' && waStatus.lastError && (
+              <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                <div className="space-y-1">
+                  <p className="font-semibold">Status Diagnostik Koneksi:</p>
+                  <p className="leading-relaxed">{waStatus.lastError}</p>
+                  <p className="text-[11px] text-rose-700">
+                    Jika QR gagal muncul berulang kali, pastikan akses ke web.whatsapp.com tidak
+                    terblokir lalu klik &quot;Reset Sesi &amp; Buat QR Baru&quot;.
+                  </p>
+                </div>
+              </div>
+            )}
+
             <div className="mt-5 flex flex-wrap gap-3">
               {waStatus.status !== 'connected' ? (
-                <button
-                  onClick={handleConnect}
-                  disabled={loading}
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  {loading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4" />
-                  )}
-                  {waStatus.qrDataUrl ? 'Muat Ulang QR' : 'Tampilkan QR Code'}
-                </button>
+                <>
+                  <button
+                    onClick={handleConnect}
+                    disabled={loading}
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {loading ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-4 w-4" />
+                    )}
+                    {waStatus.qrDataUrl ? 'Muat Ulang QR' : 'Tampilkan QR Code'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetSession}
+                    disabled={loading}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    Reset Sesi &amp; Buat QR Baru
+                  </button>
+                </>
               ) : (
                 <button
                   onClick={handleLogout}
@@ -207,15 +286,23 @@ export function WhatsAppConnectView({
 
           {/* Simulator Card */}
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-            <div className="flex items-center gap-2.5">
-              <Smartphone className="h-5 w-5 text-indigo-600" />
-              <div>
-                <h3 className="font-semibold text-slate-900">Simulator Pesan Customer</h3>
-                <p className="text-xs text-slate-500">
-                  Uji langsung alur AI, RAG, Mixing Directive, Pelabelan Leads & Tab Belum Dijawab
-                  tanpa scan HP dulu.
-                </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <Smartphone className="h-5 w-5 text-indigo-600" />
+                <div>
+                  <h3 className="font-semibold text-slate-900">Simulator Pesan Customer</h3>
+                  <p className="text-xs text-slate-500">
+                    Uji langsung alur AI, RAG, Mixing Directive, Pelabelan Leads &amp; Tab Belum Direspon
+                    tanpa scan HP dulu.
+                  </p>
+                </div>
               </div>
+              <GuideHelpButton
+                tab="whatsapp"
+                topicId="whatsapp-simulator"
+                compact
+                label="Panduan Simulator"
+              />
             </div>
 
             <form onSubmit={handleSimulate} className="mt-5 space-y-4">

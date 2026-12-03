@@ -3,17 +3,29 @@ import type {
   AnonymizedTurn,
   ChatMessage,
   Conversation,
+  ConversationPagination,
+  ConversationSort,
+  ConversationTab,
   DashboardSummary,
   DocumentCategory,
   DraftMessage,
   DriveBrowseResult,
   GDriveStatus,
+  KbAuthConfig,
+  KbAuthType,
   KbDocument,
+  KbHttpMethod,
+  KbKeyValue,
+  KbSource,
+  KbSourcePreviewResult,
+  KbSourceType,
+  KbWebhookMode,
   LeadStage,
   LlmProvider,
   LocalBrowseResult,
   MaskedSettings,
   MediaType,
+  MessagePagination,
   Persona,
   RagSourceRef,
   SavedContact,
@@ -48,6 +60,10 @@ export const api = {
   getWhatsappStatus: () => request<WhatsAppStatus>('/api/whatsapp/status'),
   connectWhatsapp: () => request<WhatsAppStatus>('/api/whatsapp/connect', { method: 'POST' }),
   logoutWhatsapp: () => request<WhatsAppStatus>('/api/whatsapp/logout', { method: 'POST' }),
+  resetWhatsappSession: () =>
+    request<WhatsAppStatus>('/api/whatsapp/reset-session', { method: 'POST' }),
+  syncWhatsappContacts: () =>
+    request<{ ok: boolean; message: string }>('/api/whatsapp/sync-contacts', { method: 'POST' }),
   simulateIncoming: (body: { phone: string; name: string; text: string; immediate?: boolean }) =>
     request<{ conversation: Conversation; message: ChatMessage }>('/api/whatsapp/simulate', {
       method: 'POST',
@@ -55,24 +71,64 @@ export const api = {
     }),
 
   // Conversations
-  listConversations: (params: { tab?: string; stage?: string; tagId?: string; q?: string }) => {
+  listConversations: (params: {
+    tab?: ConversationTab;
+    stage?: string;
+    tagId?: string;
+    tagIds?: string[];
+    q?: string;
+    sort?: ConversationSort;
+    page?: number;
+    limit?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params.tab) qs.set('tab', params.tab);
     if (params.stage) qs.set('stage', params.stage);
     if (params.tagId) qs.set('tagId', params.tagId);
+    if (params.tagIds && params.tagIds.length > 0) qs.set('tagIds', params.tagIds.join(','));
     if (params.q) qs.set('q', params.q);
+    if (params.sort && params.sort !== 'auto') qs.set('sort', params.sort);
+    if (params.page) qs.set('page', String(params.page));
+    if (params.limit) qs.set('limit', String(params.limit));
     return request<{
       conversations: Conversation[];
-      counts: { unanswered: number; needs_supervisor: number; auto: number; all: number };
+      pagination: ConversationPagination;
+      counts: {
+        unanswered: number;
+        responded: number;
+        needs_supervisor: number;
+        auto: number;
+        all: number;
+      };
     }>(`/api/conversations?${qs.toString()}`);
   },
 
-  getConversationDetail: (jid: string) =>
-    request<{
+  getConversationDetail: (jid: string, params?: { limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return request<{
       conversation: Conversation;
       messages: ChatMessage[];
+      messagePagination?: MessagePagination;
       pendingDraft: DraftMessage | null;
-    }>(`/api/conversations/${encodeURIComponent(jid)}`),
+    }>(`/api/conversations/${encodeURIComponent(jid)}${qStr ? `?${qStr}` : ''}`);
+  },
+
+  listConversationMessages: (
+    jid: string,
+    params?: { limit?: number; before?: number; beforeId?: string },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.before !== undefined) qs.set('before', String(params.before));
+    if (params?.beforeId) qs.set('beforeId', params.beforeId);
+    const qStr = qs.toString();
+    return request<{
+      messages: ChatMessage[];
+      pagination: MessagePagination;
+    }>(`/api/conversations/${encodeURIComponent(jid)}/messages${qStr ? `?${qStr}` : ''}`);
+  },
 
   updateConversationMode: (
     jid: string,
@@ -159,11 +215,19 @@ export const api = {
     ),
 
   // Leads & Tags
-  listLeads: (params?: { stage?: string; tagId?: string; q?: string }) => {
+  listLeads: (params?: {
+    stage?: string;
+    tagId?: string;
+    tagIds?: string[];
+    q?: string;
+    sort?: ConversationSort;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.stage) qs.set('stage', params.stage);
     if (params?.tagId) qs.set('tagId', params.tagId);
+    if (params?.tagIds && params.tagIds.length > 0) qs.set('tagIds', params.tagIds.join(','));
     if (params?.q) qs.set('q', params.q);
+    if (params?.sort) qs.set('sort', params.sort);
     return request<{ leads: Conversation[] }>(`/api/leads?${qs.toString()}`);
   },
 
@@ -179,15 +243,52 @@ export const api = {
       tagIds?: string[];
     },
   ) =>
-    request<{ lead: Conversation }>(`/api/leads/${encodeURIComponent(jid)}`, {
+    request<{
+      lead: Conversation;
+      labelSync?: {
+        synced: number;
+        queued: number;
+        failed: number;
+        unsupportedPersonalAccount?: boolean;
+        error?: string;
+      };
+    }>(`/api/leads/${encodeURIComponent(jid)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
 
   listTags: () => request<{ tags: Tag[] }>('/api/tags'),
   createTag: (name: string, color: string) =>
-    request<{ tag: Tag }>('/api/tags', { method: 'POST', body: JSON.stringify({ name, color }) }),
-  deleteTag: (id: string) => request<{ ok: boolean }>(`/api/tags/${id}`, { method: 'DELETE' }),
+    request<{
+      tag: Tag;
+      waSync?: {
+        synced: boolean;
+        waLabelId?: string;
+        unsupportedPersonalAccount?: boolean;
+        error?: string;
+      };
+    }>('/api/tags', { method: 'POST', body: JSON.stringify({ name, color }) }),
+  updateTag: (id: string, body: { name?: string; color?: string }) =>
+    request<{
+      tag: Tag;
+      waSync?: {
+        synced: boolean;
+        waLabelId?: string;
+        unsupportedPersonalAccount?: boolean;
+        error?: string;
+      };
+    }>(`/api/tags/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  syncTagsWithWhatsApp: () =>
+    request<{
+      ok: boolean;
+      message: string;
+      unsupportedPersonalAccount?: boolean;
+      tagsSynced: number;
+      associationsSynced: number;
+      tags: Tag[];
+    }>('/api/tags/sync-wa', { method: 'POST' }),
+  deleteTag: (id: string) =>
+    request<{ ok: boolean }>(`/api/tags/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   // Knowledge Base RAG
   listKnowledge: () => request<{ documents: KbDocument[] }>('/api/knowledge'),
@@ -221,6 +322,105 @@ export const api = {
     }),
   deleteKnowledge: (id: string) =>
     request<{ ok: boolean }>(`/api/knowledge/${id}`, { method: 'DELETE' }),
+
+  // Knowledge Base External Sources (URL / API / Webhook)
+  listKnowledgeSources: () => request<{ sources: KbSource[] }>('/api/knowledge/sources'),
+  previewKnowledgeSource: (body: {
+    sourceId?: string;
+    name?: string;
+    url: string;
+    http_method?: KbHttpMethod;
+    query_params?: KbKeyValue[];
+    headers?: KbKeyValue[];
+    body_json?: string;
+    data_path?: string;
+    auth_type?: KbAuthType;
+    auth_config?: KbAuthConfig;
+  }) =>
+    request<{ preview: KbSourcePreviewResult }>('/api/knowledge/sources/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createKnowledgeSource: (body: {
+    name: string;
+    source_type: KbSourceType;
+    category: DocumentCategory;
+    url?: string;
+    http_method?: KbHttpMethod;
+    query_params?: KbKeyValue[];
+    headers?: KbKeyValue[];
+    body_json?: string;
+    data_path?: string;
+    auth_type?: KbAuthType;
+    auth_config?: KbAuthConfig;
+    webhook_mode?: KbWebhookMode;
+    syncImmediately?: boolean;
+  }) =>
+    request<{
+      source: KbSource;
+      document?: KbDocument;
+      preview?: KbSourcePreviewResult;
+      webhookSecret?: string;
+      syncError?: string;
+    }>('/api/knowledge/sources', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateKnowledgeSource: (
+    id: string,
+    body: {
+      name?: string;
+      category?: DocumentCategory;
+      url?: string;
+      http_method?: KbHttpMethod;
+      query_params?: KbKeyValue[];
+      headers?: KbKeyValue[];
+      body_json?: string;
+      data_path?: string;
+      auth_type?: KbAuthType;
+      auth_config?: KbAuthConfig;
+      webhook_mode?: KbWebhookMode;
+    },
+  ) =>
+    request<{ source: KbSource }>(`/api/knowledge/sources/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  syncKnowledgeSource: (id: string) =>
+    request<{
+      source: KbSource;
+      document: KbDocument;
+      preview: KbSourcePreviewResult;
+    }>(`/api/knowledge/sources/${encodeURIComponent(id)}/sync`, { method: 'POST' }),
+  rotateKnowledgeWebhookSecret: (id: string) =>
+    request<{ source: KbSource; webhookSecret: string }>(
+      `/api/knowledge/sources/${encodeURIComponent(id)}/rotate-secret`,
+      { method: 'POST' },
+    ),
+  deleteKnowledgeSource: (id: string, deleteDocs = true) =>
+    request<{ ok: boolean }>(
+      `/api/knowledge/sources/${encodeURIComponent(id)}?deleteDocs=${deleteDocs ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    ),
+  sendKnowledgeWebhookTest: async (
+    id: string,
+    secret: string,
+    payloadText: string,
+  ): Promise<{ ok: boolean; document: KbDocument; itemCount: number }> => {
+    const res = await fetch(`/api/knowledge/webhook/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${secret.trim()}`,
+      },
+      body: payloadText,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Webhook gagal (${res.status})`);
+    }
+    return data as { ok: boolean; document: KbDocument; itemCount: number };
+  },
 
   // Training & Personas
   anonymizePreview: (body: {

@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
+  isWABusinessPlatform,
   useMultiFileAuthState,
   type WASocket,
 } from '@whiskeysockets/baileys';
@@ -13,7 +15,13 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import type { Server as SocketServer } from 'socket.io';
 import { resolveDataDir } from '../db/database.js';
-import type { AppRepository } from '../db/repositories.js';
+import {
+  hexToWaLabelColorIndex,
+  isLidJid,
+  tryNormalizeWhatsAppPhone,
+  type AppRepository,
+} from '../db/repositories.js';
+import type { HistorySyncStatus, MediaType, Tag } from '../types.js';
 import type { WhatsAppGatewayInterface } from './orchestrator.js';
 
 export interface WhatsAppStatus {
@@ -21,6 +29,242 @@ export interface WhatsAppStatus {
   qrDataUrl: string | null;
   account: { phone: string; name: string } | null;
   lastError: string | null;
+  isBusinessAccount?: boolean | null;
+  historySync?: HistorySyncStatus;
+}
+
+function toMillisTimestamp(raw: unknown): number {
+  if (raw === null || raw === undefined) return 0;
+  let num = 0;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else if (typeof raw === 'bigint') {
+    num = Number(raw);
+  } else if (typeof raw === 'string') {
+    num = Number(raw);
+  } else if (typeof raw === 'object') {
+    const obj = raw as { toNumber?: () => number; low?: number; high?: number };
+    if (typeof obj.toNumber === 'function') {
+      num = obj.toNumber();
+    } else if (typeof obj.low === 'number') {
+      num = obj.low + (typeof obj.high === 'number' ? obj.high * 4294967296 : 0);
+    }
+  }
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return num < 1e12 ? num * 1000 : num;
+}
+
+function isIgnoredChatJid(jid: string | null | undefined, ignoreGroups: boolean): boolean {
+  if (!jid) return true;
+  if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) {
+    return true;
+  }
+  if (ignoreGroups && jid.endsWith('@g.us')) {
+    return true;
+  }
+  return false;
+}
+
+export function extractBaileysMessageSummary(msg: {
+  key?: { remoteJid?: string | null; id?: string | null; fromMe?: boolean | null };
+  pushName?: string | null;
+  messageTimestamp?: unknown;
+  message?: Record<string, any> | null;
+}): {
+  content: string;
+  mediaType: MediaType | null;
+  mediaName: string | null;
+  mediaMime: string | null;
+  timestamp: number;
+} | null {
+  let inner = msg.message as Record<string, any> | null | undefined;
+  if (!inner) return null;
+  if (inner.ephemeralMessage?.message) inner = inner.ephemeralMessage.message;
+  if (inner?.viewOnceMessage?.message) inner = inner.viewOnceMessage.message;
+  if (inner?.viewOnceMessageV2?.message) inner = inner.viewOnceMessageV2.message;
+  if (inner?.documentWithCaptionMessage?.message) inner = inner.documentWithCaptionMessage.message;
+  if (!inner) return null;
+
+  const timestamp = toMillisTimestamp(msg.messageTimestamp) || Date.now();
+
+  const plainText =
+    inner.conversation ||
+    inner.extendedTextMessage?.text ||
+    inner.buttonsResponseMessage?.selectedDisplayText ||
+    inner.listResponseMessage?.title ||
+    '';
+  if (typeof plainText === 'string' && plainText.trim()) {
+    return {
+      content: plainText.trim(),
+      mediaType: null,
+      mediaName: null,
+      mediaMime: null,
+      timestamp,
+    };
+  }
+
+  if (inner.imageMessage) {
+    const caption = String(inner.imageMessage.caption || '').trim();
+    return {
+      content: caption || '[Gambar]',
+      mediaType: 'image',
+      mediaName: null,
+      mediaMime: inner.imageMessage.mimetype || 'image/jpeg',
+      timestamp,
+    };
+  }
+
+  if (inner.videoMessage) {
+    const caption = String(inner.videoMessage.caption || '').trim();
+    return {
+      content: caption || '[Video]',
+      mediaType: 'video',
+      mediaName: null,
+      mediaMime: inner.videoMessage.mimetype || 'video/mp4',
+      timestamp,
+    };
+  }
+
+  if (inner.documentMessage) {
+    const fileName = String(inner.documentMessage.fileName || 'Dokumen').trim();
+    const mime = String(inner.documentMessage.mimetype || 'application/octet-stream');
+    const caption = String(inner.documentMessage.caption || '').trim();
+    const isPdf = mime.toLowerCase().includes('pdf') || fileName.toLowerCase().endsWith('.pdf');
+    return {
+      content: caption || `[${isPdf ? 'PDF' : 'Dokumen'}] ${fileName}`,
+      mediaType: isPdf ? 'pdf' : 'document',
+      mediaName: fileName,
+      mediaMime: mime,
+      timestamp,
+    };
+  }
+
+  if (inner.audioMessage) {
+    return {
+      content: '[Pesan Suara]',
+      mediaType: 'document',
+      mediaName: null,
+      mediaMime: inner.audioMessage.mimetype || 'audio/ogg',
+      timestamp,
+    };
+  }
+
+  if (inner.stickerMessage) {
+    return {
+      content: '[Stiker]',
+      mediaType: 'image',
+      mediaName: null,
+      mediaMime: inner.stickerMessage.mimetype || 'image/webp',
+      timestamp,
+    };
+  }
+
+  return null;
+}
+
+export interface DisconnectDiagnosis {
+  message: string;
+  shouldStopReconnect: boolean;
+  shouldClearUnregisteredAuth: boolean;
+}
+
+const ipv4HttpsAgent = new https.Agent({ family: 4 });
+const WA_VERSION_CACHE_TTL_MS = 60 * 60 * 1000;
+let cachedWaVersion: { version: [number, number, number]; expiresAt: number } | null = null;
+
+export function clearWaVersionCache() {
+  cachedWaVersion = null;
+}
+
+export async function resolveWaVersion(deps?: {
+  fetchWaWeb?: typeof fetchLatestWaWebVersion;
+  fetchBaileys?: typeof fetchLatestBaileysVersion;
+  timeoutMs?: number;
+  ipv4Agent?: https.Agent;
+}): Promise<[number, number, number] | undefined> {
+  if (!deps && cachedWaVersion && Date.now() < cachedWaVersion.expiresAt) {
+    return cachedWaVersion.version;
+  }
+
+  const timeoutMs = deps?.timeoutMs ?? 5000;
+  const agent = deps?.ipv4Agent ?? ipv4HttpsAgent;
+  const fetchWaWeb = deps?.fetchWaWeb ?? fetchLatestWaWebVersion;
+  const fetchBaileys = deps?.fetchBaileys ?? fetchLatestBaileysVersion;
+  let fallbackVersion: [number, number, number] | undefined;
+
+  const attempts = [
+    () => fetchWaWeb({ timeout: timeoutMs, httpsAgent: agent }),
+    () => fetchBaileys({ timeout: timeoutMs, httpsAgent: agent }),
+    () => fetchWaWeb({ timeout: timeoutMs }),
+    () => fetchBaileys({ timeout: timeoutMs }),
+  ];
+
+  for (const attempt of attempts) {
+    try {
+      const res = await attempt();
+      if (res?.isLatest && res.version) {
+        if (!deps) {
+          cachedWaVersion = {
+            version: res.version,
+            expiresAt: Date.now() + WA_VERSION_CACHE_TTL_MS,
+          };
+        }
+        return res.version;
+      }
+      if (res?.version && !fallbackVersion) {
+        fallbackVersion = res.version;
+      }
+    } catch {
+      // try next attempt
+    }
+  }
+
+  return fallbackVersion;
+}
+
+export function formatDisconnectError(
+  statusCode: number | undefined,
+  rawMessage?: string | null,
+): DisconnectDiagnosis {
+  const msg = (rawMessage || '').trim();
+
+  if (statusCode === DisconnectReason.loggedOut) {
+    return {
+      message: 'Sesi WhatsApp telah logout. Silakan scan QR ulang.',
+      shouldStopReconnect: true,
+      shouldClearUnregisteredAuth: true,
+    };
+  }
+
+  if (/ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ETIMEDOUT/i.test(msg)) {
+    return {
+      message: `Tidak dapat menjangkau server WhatsApp (web.whatsapp.com): ${msg}. Periksa koneksi internet, DNS, VPN, atau firewall/proxy.`,
+      shouldStopReconnect: false,
+      shouldClearUnregisteredAuth: false,
+    };
+  }
+
+  if (/QR refs attempts ended/i.test(msg)) {
+    return {
+      message: 'QR Code kadaluarsa karena belum di-scan. Klik "Tampilkan QR Code" untuk membuat QR baru.',
+      shouldStopReconnect: true,
+      shouldClearUnregisteredAuth: false,
+    };
+  }
+
+  if (statusCode === DisconnectReason.badSession || statusCode === 405 || statusCode === 401) {
+    return {
+      message: `Sesi autentikasi WhatsApp ditolak atau rusak (kode: ${statusCode}${msg ? ` - ${msg}` : ''}). Membersihkan sesi dan mencoba lagi...`,
+      shouldStopReconnect: false,
+      shouldClearUnregisteredAuth: true,
+    };
+  }
+
+  return {
+    message: `Koneksi terputus (kode: ${statusCode ?? 'unknown'}${msg ? ` - ${msg}` : ''}), mencoba hubungkan ulang...`,
+    shouldStopReconnect: false,
+    shouldClearUnregisteredAuth: false,
+  };
 }
 
 export interface WhatsAppMessageHandlers {
@@ -41,12 +285,21 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
   private readonly sentBySystemIds = new Set<string>();
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
+  private connectGeneration = 0;
 
   private state: WhatsAppStatus = {
     status: 'disconnected',
     qrDataUrl: null,
     account: null,
     lastError: null,
+    isBusinessAccount: null,
+    historySync: {
+      syncing: false,
+      progress: null,
+      syncedChats: 0,
+      syncedMessages: 0,
+      lastSyncedAt: null,
+    },
   };
 
   constructor(
@@ -78,73 +331,149 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
   }
 
   async connect(forceRestart = false): Promise<void> {
-    if (this.sock) {
-      if (!forceRestart) return;
-      try {
-        this.sock.end(undefined);
-      } catch {
-        // ignore close error
-      }
-      this.sock = null;
+    if (this.sock && !forceRestart) {
+      return;
     }
+
+    const gen = ++this.connectGeneration;
 
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
 
+    if (this.sock) {
+      const oldSock = this.sock;
+      this.sock = null;
+      try {
+        oldSock.end(undefined);
+      } catch {
+        // ignore close error
+      }
+    }
+
     fs.mkdirSync(this.authDir, { recursive: true });
     this.updateState({ status: 'connecting', qrDataUrl: null, lastError: null });
 
     const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
-    let version: [number, number, number] | undefined;
-    try {
-      const live = await fetchLatestWaWebVersion({});
-      version = live.version;
-    } catch {
-      try {
-        const latest = await fetchLatestBaileysVersion();
-        version = latest.version;
-      } catch {
-        version = undefined;
-      }
+    const version = await resolveWaVersion();
+    if (gen !== this.connectGeneration) {
+      return;
     }
 
     const sock = makeWASocket({
       auth: state,
       logger: pino({ level: 'silent' }),
+      // Keep Linux/Chrome identity when syncFullHistory is enabled; Windows/Mac OS switches
+      // Baileys webSubPlatform to WIN32/DARWIN, which WhatsApp terminates with code 428.
       browser: Browsers.ubuntu('Chrome'),
       printQRInTerminal: false,
+      connectTimeoutMs: 25_000,
+      qrTimeout: 45_000,
+      syncFullHistory: true,
+      shouldSyncHistoryMessage: () => true,
       ...(version ? { version } : {}),
     });
 
     this.sock = sock;
 
-    sock.ev.on('creds.update', saveCreds);
+    sock.ev.on('creds.update', async () => {
+      if (this.sock !== sock) return;
+      await saveCreds();
+    });
 
     sock.ev.on('contacts.upsert', (contacts) => {
+      if (this.sock !== sock) return;
       this.ingestWaContacts(contacts);
     });
 
     sock.ev.on('contacts.update', (updates) => {
+      if (this.sock !== sock) return;
       this.ingestWaContacts(updates);
     });
 
-    sock.ev.on('messaging-history.set', ({ contacts }) => {
-      if (contacts && contacts.length > 0) {
-        this.ingestWaContacts(contacts);
+    sock.ev.on('messaging-history.set', (payload) => {
+      if (this.sock !== sock) return;
+      this.ingestHistorySyncPayload(payload);
+    });
+
+    sock.ev.on('chats.upsert', (chats) => {
+      if (this.sock !== sock) return;
+      this.ingestHistorySyncPayload({ chats, isLatest: true });
+    });
+
+    sock.ev.on('chats.update', (updates) => {
+      if (this.sock !== sock) return;
+      let updatedNames = false;
+      for (const u of updates) {
+        if (u.id && u.lidJid && u.id.endsWith('@s.whatsapp.net')) {
+          this.repo.linkWaIdentity(u.lidJid, u.id);
+          updatedNames = true;
+        }
+        if (u.id && u.pnJid && isLidJid(u.id)) {
+          this.repo.linkWaIdentity(u.id, u.pnJid);
+          updatedNames = true;
+        }
+        const label = u.name?.trim() || u.displayName?.trim();
+        if (u.id && label) {
+          if (this.repo.applyConversationDisplayName(u.id, label)) {
+            updatedNames = true;
+          }
+        }
+      }
+      if (updatedNames) {
+        this.io?.emit('chat:updated', { historySync: this.state.historySync });
+      }
+    });
+
+    sock.ev.on('chats.phoneNumberShare', ({ lid, jid }) => {
+      if (this.sock !== sock) return;
+      if (lid && jid) {
+        const linked = this.repo.linkWaIdentity(lid, jid);
+        if (linked) {
+          this.io?.emit('chat:updated', { historySync: this.state.historySync });
+        }
+      }
+    });
+
+    sock.ev.on('labels.edit', (label) => {
+      if (this.sock !== sock) return;
+      this.repo.upsertTagFromWaLabel({
+        waLabelId: label.id,
+        name: label.name,
+        colorIndex: label.color,
+        deleted: label.deleted,
+      });
+      this.io?.emit('tags:updated', { tags: this.repo.listTags() });
+      this.io?.emit('chat:updated', { historySync: this.state.historySync });
+    });
+
+    sock.ev.on('labels.association', ({ type, association }) => {
+      if (this.sock !== sock) return;
+      if (association.type === 'label_jid') {
+        const changed = this.repo.applyWaChatLabelAssociation(
+          association.chatId,
+          association.labelId,
+          type,
+        );
+        if (changed) {
+          this.io?.emit('chat:updated', { historySync: this.state.historySync });
+        }
       }
     });
 
     sock.ev.on('connection.update', async (update) => {
+      if (this.sock !== sock) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
         try {
           const qrDataUrl = await QRCode.toDataURL(qr, { margin: 2, width: 320 });
+          if (this.sock !== sock) return;
           this.updateState({ status: 'qr', qrDataUrl, lastError: null });
           this.io?.emit('wa:qr', qrDataUrl);
         } catch (err) {
+          if (this.sock !== sock) return;
           this.updateState({
             lastError: err instanceof Error ? err.message : 'Gagal render QR',
           });
@@ -157,20 +486,28 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
         const phone = rawId.split(':')[0].split('@')[0];
         const name = sock.user?.name || phone;
         const account = { phone, name };
+        const platform = state.creds.platform || '';
+        const isBusinessAccount = platform
+          ? isWABusinessPlatform(platform)
+            ? true
+            : platform === 'android' || platform === 'iphone'
+              ? false
+              : null
+          : null;
         this.updateState({
           status: 'connected',
           qrDataUrl: null,
           account,
           lastError: null,
+          isBusinessAccount,
         });
         this.io?.emit('wa:connected', account);
         void this.syncPendingContacts().catch(() => {});
+        void this.syncPendingLabelsToWhatsApp().catch(() => {});
       }
 
       if (connection === 'close') {
-        if (this.sock === sock) {
-          this.sock = null;
-        }
+        this.sock = null;
         const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output
           ?.statusCode;
         const loggedOut = statusCode === DisconnectReason.loggedOut;
@@ -195,27 +532,44 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
             lastError: null,
           });
           this.reconnectTimer = setTimeout(() => {
+            if (gen !== this.connectGeneration) return;
             this.connect().catch(() => {});
           }, 500);
           return;
         }
 
         console.warn('[WhatsApp] Connection closed:', statusCode, lastDisconnect?.error?.message);
+        const diag = formatDisconnectError(statusCode, lastDisconnect?.error?.message);
+        if (diag.shouldClearUnregisteredAuth && !state.creds.registered) {
+          fs.rmSync(this.authDir, { recursive: true, force: true });
+        }
+
         this.updateState({
           status: 'disconnected',
           qrDataUrl: null,
-          lastError: `Koneksi terputus (kode: ${statusCode ?? 'unknown'}), mencoba hubungkan ulang...`,
+          lastError: diag.message,
         });
+
+        if (diag.shouldStopReconnect) {
+          this.reconnectAttempts = 0;
+          return;
+        }
 
         const delay = Math.min(30000, 2000 * Math.pow(2, this.reconnectAttempts));
         this.reconnectAttempts += 1;
         this.reconnectTimer = setTimeout(() => {
+          if (gen !== this.connectGeneration) return;
           this.connect().catch(() => {});
         }, delay);
       }
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (this.sock !== sock) return;
+      if (type === 'append') {
+        this.ingestHistorySyncPayload({ messages, isLatest: true });
+        return;
+      }
       if (type !== 'notify') return;
       const settings = this.repo.getSettings();
       const ignoreGroups = settings.ignore_groups !== 'false';
@@ -244,9 +598,15 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
           continue;
         }
 
-        const phone = jid.split('@')[0];
-        const saved = this.repo.getContact(jid);
-        const name = saved?.full_name || msg.pushName || phone;
+        const linked = isLidJid(jid) ? this.repo.resolveLinkedPhoneByLid(jid) : null;
+        const phone =
+          linked?.phone ||
+          tryNormalizeWhatsAppPhone(jid.split('@')[0]) ||
+          jid.split('@')[0];
+        const saved =
+          this.repo.getContact(jid) ||
+          (linked ? this.repo.getContact(linked.pnJid) : null);
+        const name = saved?.full_name || msg.pushName?.trim() || phone;
         await this.handlers?.onIncomingCustomerMessage({
           jid,
           phone,
@@ -259,17 +619,19 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
   }
 
   async logout(): Promise<void> {
+    this.connectGeneration += 1;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     if (this.sock) {
+      const oldSock = this.sock;
+      this.sock = null;
       try {
-        await this.sock.logout();
+        await oldSock.logout();
       } catch {
         // ignore logout error if socket already closing
       }
-      this.sock = null;
     }
     fs.rmSync(this.authDir, { recursive: true, force: true });
     this.updateState({
@@ -277,7 +639,214 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
       qrDataUrl: null,
       account: null,
       lastError: null,
+      isBusinessAccount: null,
+      historySync: {
+        syncing: false,
+        progress: null,
+        syncedChats: 0,
+        syncedMessages: 0,
+        lastSyncedAt: null,
+      },
     });
+  }
+
+  /**
+   * Remove local auth state cleanly and trigger a fresh QR pairing attempt.
+   */
+  async resetAuthSession(): Promise<void> {
+    this.connectGeneration += 1;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.sock) {
+      const oldSock = this.sock;
+      this.sock = null;
+      try {
+        oldSock.end(undefined);
+      } catch {
+        // ignore close error
+      }
+    }
+    this.reconnectAttempts = 0;
+    fs.rmSync(this.authDir, { recursive: true, force: true });
+    this.updateState({
+      status: 'disconnected',
+      qrDataUrl: null,
+      account: null,
+      lastError: null,
+      isBusinessAccount: null,
+      historySync: {
+        syncing: false,
+        progress: null,
+        syncedChats: 0,
+        syncedMessages: 0,
+        lastSyncedAt: null,
+      },
+    });
+    await this.connect(true);
+  }
+
+  /**
+   * Ingest WhatsApp initial/full history payloads without triggering AI auto-replies.
+   */
+  ingestHistorySyncPayload(payload: {
+    chats?: Array<{
+      id?: string;
+      name?: string | null;
+      displayName?: string | null;
+      pnJid?: string | null;
+      lidJid?: string | null;
+      unreadCount?: number | null;
+      conversationTimestamp?: unknown;
+    }>;
+    contacts?: Array<{
+      id?: string;
+      lid?: string | null;
+      jid?: string | null;
+      name?: string | null;
+      notify?: string | null;
+      verifiedName?: string | null;
+    }>;
+    messages?: Array<{
+      key?: { remoteJid?: string | null; id?: string | null; fromMe?: boolean | null };
+      pushName?: string | null;
+      messageTimestamp?: unknown;
+      message?: Record<string, any> | null;
+    }>;
+    isLatest?: boolean;
+    progress?: number | null;
+  }): { chatsUpserted: number; messagesInserted: number } {
+    if (payload.contacts && payload.contacts.length > 0) {
+      this.ingestWaContacts(payload.contacts);
+    }
+
+    const settings = this.repo.getSettings();
+    const ignoreGroups = settings.ignore_groups !== 'false';
+    const defaultAiMode = settings.default_ai_mode || 'hybrid';
+
+    // Link @lid <-> @s.whatsapp.net mappings discovered inside history chats before upserting
+    for (const chat of payload.chats || []) {
+      const id = chat.id?.trim();
+      if (!id || isIgnoredChatJid(id, ignoreGroups)) continue;
+      if (isLidJid(id) && chat.pnJid?.trim()) {
+        this.repo.linkWaIdentity(id, chat.pnJid.trim());
+      } else if (id.endsWith('@s.whatsapp.net') && chat.lidJid?.trim()) {
+        this.repo.linkWaIdentity(chat.lidJid.trim(), id);
+      }
+    }
+
+    const resolveJidInfo = (jid: string, fallbackName?: string | null) => {
+      const linked = isLidJid(jid) ? this.repo.resolveLinkedPhoneByLid(jid) : null;
+      const rawUser = jid.split('@')[0];
+      const phone = linked?.phone || tryNormalizeWhatsAppPhone(rawUser) || rawUser;
+      const savedContact =
+        this.repo.getContact(jid) ||
+        (linked ? this.repo.getContact(linked.pnJid) : null);
+      const preferredName =
+        savedContact?.full_name || fallbackName?.trim() || undefined;
+      return { phone, preferredName };
+    };
+
+    const chatsInput: Array<{
+      jid: string;
+      phone: string;
+      name?: string;
+      unreadCount?: number;
+      lastTimestamp?: number;
+    }> = [];
+
+    for (const chat of payload.chats || []) {
+      const jid = chat.id?.trim();
+      if (isIgnoredChatJid(jid, ignoreGroups) || !jid) continue;
+      const chatLabel = chat.name?.trim() || chat.displayName?.trim() || null;
+      const { phone, preferredName } = resolveJidInfo(jid, chatLabel);
+      chatsInput.push({
+        jid,
+        phone,
+        name: preferredName || phone,
+        unreadCount: typeof chat.unreadCount === 'number' ? Math.max(0, chat.unreadCount) : 0,
+        lastTimestamp: toMillisTimestamp(chat.conversationTimestamp),
+      });
+    }
+
+    const messagesInput: Array<{
+      jid: string;
+      phone: string;
+      waMessageId: string | null;
+      sender: 'customer' | 'supervisor';
+      pushName?: string;
+      content: string;
+      mediaType?: MediaType | null;
+      mediaName?: string | null;
+      mediaMime?: string | null;
+      timestamp: number;
+    }> = [];
+
+    for (const rawMsg of payload.messages || []) {
+      const jid = rawMsg.key?.remoteJid?.trim();
+      if (isIgnoredChatJid(jid, ignoreGroups) || !jid) continue;
+      const summary = extractBaileysMessageSummary(rawMsg);
+      if (!summary) continue;
+
+      const { phone, preferredName } = resolveJidInfo(jid, rawMsg.pushName);
+      const sender = rawMsg.key?.fromMe ? 'supervisor' : 'customer';
+
+      messagesInput.push({
+        jid,
+        phone,
+        waMessageId: rawMsg.key?.id || null,
+        sender,
+        pushName: preferredName,
+        content: summary.content,
+        mediaType: summary.mediaType,
+        mediaName: summary.mediaName,
+        mediaMime: summary.mediaMime,
+        timestamp: summary.timestamp,
+      });
+    }
+
+    const result =
+      chatsInput.length > 0 || messagesInput.length > 0
+        ? this.repo.ingestHistoricalBatch({
+            chats: chatsInput,
+            messages: messagesInput,
+            defaultAiMode,
+          })
+        : { chatsUpserted: 0, messagesInserted: 0 };
+
+    const prevSync = this.state.historySync || {
+      syncing: false,
+      progress: null,
+      syncedChats: 0,
+      syncedMessages: 0,
+      lastSyncedAt: null,
+    };
+    const progressVal =
+      typeof payload.progress === 'number'
+        ? Math.min(100, Math.max(0, Math.round(payload.progress)))
+        : prevSync.progress;
+    const isSyncing = payload.isLatest
+      ? false
+      : progressVal !== null
+        ? progressVal < 100
+        : true;
+
+    const nextSync: HistorySyncStatus = {
+      syncing: isSyncing,
+      progress: payload.isLatest && progressVal === null ? 100 : progressVal,
+      syncedChats: prevSync.syncedChats + result.chatsUpserted,
+      syncedMessages: prevSync.syncedMessages + result.messagesInserted,
+      lastSyncedAt: Date.now(),
+    };
+
+    this.updateState({ historySync: nextSync });
+    this.io?.emit('wa:history_sync', nextSync);
+    if (result.chatsUpserted > 0 || result.messagesInserted > 0) {
+      this.io?.emit('chat:updated', { historySync: nextSync });
+    }
+
+    return result;
   }
 
   async sendMessage(
@@ -353,31 +922,118 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
   }
 
   private ingestWaContacts(
-    contacts: Array<{ id?: string; name?: string | null; notify?: string | null }>,
+    contacts: Array<{
+      id?: string;
+      lid?: string | null;
+      jid?: string | null;
+      name?: string | null;
+      notify?: string | null;
+      verifiedName?: string | null;
+    }>,
   ) {
-    let changed = 0;
+    let savedContactsChanged = 0;
+    let conversationNamesChanged = 0;
+
     for (const c of contacts) {
-      const jid = c.id?.trim();
+      const rawId = c.id?.trim() || '';
+      const lidJid = isLidJid(c.lid) ? c.lid!.trim() : isLidJid(rawId) ? rawId : '';
+      const pnJid = c.jid?.trim().endsWith('@s.whatsapp.net')
+        ? c.jid!.trim()
+        : rawId.endsWith('@s.whatsapp.net')
+          ? rawId
+          : '';
+
+      let linkedPhone: string | undefined;
+      if (lidJid && pnJid) {
+        const linked = this.repo.linkWaIdentity(lidJid, pnJid);
+        if (linked) {
+          linkedPhone = linked.phone;
+          conversationNamesChanged += 1;
+        }
+      }
+
       const savedName = c.name?.trim();
-      if (!jid || !jid.endsWith('@s.whatsapp.net') || !savedName) {
+      const verifiedName = c.verifiedName?.trim();
+      const pushName = c.notify?.trim();
+
+      const resolvedPnJid =
+        pnJid || (lidJid ? this.repo.resolveLinkedPhoneByLid(lidJid)?.pnJid || '' : '');
+      const normalizedPhone =
+        linkedPhone ||
+        (resolvedPnJid
+          ? tryNormalizeWhatsAppPhone(resolvedPnJid.split('@')[0]) || resolvedPnJid.split('@')[0]
+          : undefined);
+      const primaryJid = rawId || resolvedPnJid || lidJid;
+
+      if (savedName && resolvedPnJid) {
+        const phone =
+          normalizedPhone ||
+          tryNormalizeWhatsAppPhone(resolvedPnJid.split('@')[0]) ||
+          resolvedPnJid.split('@')[0];
+        try {
+          this.repo.upsertContact({
+            jid: resolvedPnJid,
+            phone,
+            full_name: savedName,
+            source: 'wa_sync',
+            wa_synced: true,
+          });
+          savedContactsChanged += 1;
+        } catch {
+          // skip invalid contact entries from WA history sync
+        }
+        if (
+          this.repo.applyConversationDisplayName(primaryJid, savedName, {
+            force: true,
+            phone,
+          })
+        ) {
+          conversationNamesChanged += 1;
+        }
         continue;
       }
-      const phone = jid.split('@')[0];
-      try {
-        this.repo.upsertContact({
-          jid,
-          phone,
-          full_name: savedName,
-          source: 'wa_sync',
-          wa_synced: true,
-        });
-        changed += 1;
-      } catch {
-        // skip invalid contact entries from WA history sync
+
+      const fallbackLabel = savedName || verifiedName || pushName;
+      if (fallbackLabel && primaryJid) {
+        if (
+          this.repo.applyConversationDisplayName(primaryJid, fallbackLabel, {
+            force: Boolean(savedName),
+            phone: normalizedPhone,
+          })
+        ) {
+          conversationNamesChanged += 1;
+        }
       }
     }
-    if (changed > 0) {
+
+    if (savedContactsChanged > 0) {
       this.io?.emit('contacts:updated', this.repo.getContactStats());
+    }
+    if (conversationNamesChanged > 0 || savedContactsChanged > 0) {
+      this.io?.emit('chat:updated', { historySync: this.state.historySync });
+    }
+  }
+
+  /**
+   * Re-sync saved WhatsApp address book contacts from server app state and update conversation labels.
+   */
+  async syncWhatsAppContactsNow(): Promise<{ ok: boolean; message: string }> {
+    if (!this.sock || this.state.status !== 'connected') {
+      return { ok: false, message: 'WhatsApp belum terhubung.' };
+    }
+    try {
+      await this.sock.resyncAppState(['critical_unblock_low'], false);
+      this.io?.emit('chat:updated', { historySync: this.state.historySync });
+      return {
+        ok: true,
+        message: 'Sinkronisasi nama kontak WhatsApp selesai dipicu.',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error ? err.message : 'Gagal menyinkronkan kontak dari server WhatsApp.',
+      };
     }
   }
 
@@ -454,6 +1110,279 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
     }
 
     return { attempted: pending.length, synced, failed };
+  }
+
+  // ==================== WHATSAPP BUSINESS LABELS (2-WAY SYNC) ====================
+  async syncTagToWhatsApp(
+    tag: Tag,
+    options?: { deleted?: boolean },
+  ): Promise<{
+    synced: boolean;
+    waLabelId?: string;
+    unsupportedPersonalAccount?: boolean;
+    error?: string;
+  }> {
+    if (!this.sock || this.state.status !== 'connected') {
+      const msg = 'WhatsApp belum terhubung; label disimpan lokal & siap disinkronkan saat terhubung.';
+      if (!options?.deleted) {
+        this.repo.markTagSyncState(tag.id, { wa_synced: false, error: msg });
+      }
+      return { synced: false, error: msg };
+    }
+
+    if (this.state.isBusinessAccount === false) {
+      const msg =
+        'Akun WA terdeteksi Personal; sinkronisasi label ke WhatsApp Web hanya didukung oleh WhatsApp Business.';
+      if (!options?.deleted) {
+        this.repo.markTagSyncState(tag.id, { wa_synced: false, error: msg });
+      }
+      return { synced: false, unsupportedPersonalAccount: true, error: msg };
+    }
+
+    const waLabelId = tag.wa_label_id?.trim() || this.repo.allocateNextWaLabelId();
+    const colorIdx = tag.wa_color_index ?? hexToWaLabelColorIndex(tag.color);
+
+    try {
+      await this.sock.addLabel('', {
+        id: waLabelId,
+        name: tag.name,
+        color: colorIdx,
+        deleted: Boolean(options?.deleted),
+      });
+      if (!options?.deleted) {
+        this.repo.markTagSyncState(tag.id, {
+          wa_label_id: waLabelId,
+          wa_color_index: colorIdx,
+          wa_synced: true,
+          error: '',
+        });
+      }
+      return { synced: true, waLabelId };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal sinkron label ke WhatsApp.';
+      if (!options?.deleted) {
+        this.repo.markTagSyncState(tag.id, {
+          wa_label_id: waLabelId,
+          wa_color_index: colorIdx,
+          wa_synced: false,
+          error: msg,
+        });
+      }
+      return { synced: false, error: msg };
+    }
+  }
+
+  async syncChatLabelChangesToWhatsApp(
+    jid: string,
+    diff: { addedTags: Tag[]; removedTags: Tag[] },
+  ): Promise<{
+    synced: number;
+    queued: number;
+    failed: number;
+    unsupportedPersonalAccount?: boolean;
+    error?: string;
+  }> {
+    if (
+      jid.endsWith('@sim.local') ||
+      (diff.addedTags.length === 0 && diff.removedTags.length === 0)
+    ) {
+      return { synced: 0, queued: 0, failed: 0 };
+    }
+
+    if (!this.sock || this.state.status !== 'connected') {
+      for (const tag of diff.addedTags) {
+        this.repo.enqueueWaLabelAssociation(jid, tag.id, 'add');
+      }
+      for (const tag of diff.removedTags) {
+        this.repo.enqueueWaLabelAssociation(jid, tag.id, 'remove');
+      }
+      return {
+        synced: 0,
+        queued: diff.addedTags.length + diff.removedTags.length,
+        failed: 0,
+        error: 'WhatsApp belum terhubung; perubahan label masuk antrean sinkronisasi.',
+      };
+    }
+
+    if (this.state.isBusinessAccount === false) {
+      return {
+        synced: 0,
+        queued: 0,
+        failed: 0,
+        unsupportedPersonalAccount: true,
+        error:
+          'Akun WA terdeteksi WhatsApp Personal; label tersimpan di WA-Gemini namun fitur Label chat WhatsApp Web hanya tersedia di WhatsApp Business.',
+      };
+    }
+
+    const targetJid = isLidJid(jid)
+      ? this.repo.resolveLinkedPhoneByLid(jid)?.pnJid || jid
+      : jid;
+
+    let synced = 0;
+    let failed = 0;
+    let lastError: string | undefined;
+
+    for (const rawTag of diff.addedTags) {
+      let currentTag = this.repo.getTag(rawTag.id) || rawTag;
+      if (!currentTag.wa_label_id || currentTag.wa_synced !== 1) {
+        const tagRes = await this.syncTagToWhatsApp(currentTag);
+        if (!tagRes.synced) {
+          failed += 1;
+          lastError = tagRes.error;
+          this.repo.enqueueWaLabelAssociation(jid, currentTag.id, 'add');
+          continue;
+        }
+        currentTag = this.repo.getTag(currentTag.id) || {
+          ...currentTag,
+          wa_label_id: tagRes.waLabelId || currentTag.wa_label_id,
+          wa_synced: 1,
+        };
+      }
+
+      if (!currentTag.wa_label_id) {
+        failed += 1;
+        this.repo.enqueueWaLabelAssociation(jid, currentTag.id, 'add');
+        continue;
+      }
+
+      try {
+        await this.sock.addChatLabel(targetJid, currentTag.wa_label_id);
+        this.repo.clearWaLabelAssociationQueue(jid, currentTag.id);
+        synced += 1;
+      } catch (err) {
+        failed += 1;
+        lastError = err instanceof Error ? err.message : 'Gagal menautkan label di WhatsApp.';
+        this.repo.enqueueWaLabelAssociation(jid, currentTag.id, 'add');
+      }
+    }
+
+    for (const rawTag of diff.removedTags) {
+      const currentTag = this.repo.getTag(rawTag.id) || rawTag;
+      if (!currentTag.wa_label_id) {
+        this.repo.clearWaLabelAssociationQueue(jid, currentTag.id);
+        continue;
+      }
+      try {
+        await this.sock.removeChatLabel(targetJid, currentTag.wa_label_id);
+        this.repo.clearWaLabelAssociationQueue(jid, currentTag.id);
+        synced += 1;
+      } catch (err) {
+        failed += 1;
+        lastError = err instanceof Error ? err.message : 'Gagal melepas label di WhatsApp.';
+        this.repo.enqueueWaLabelAssociation(jid, currentTag.id, 'remove');
+      }
+    }
+
+    return { synced, queued: 0, failed, ...(lastError ? { error: lastError } : {}) };
+  }
+
+  async syncPendingLabelsToWhatsApp(): Promise<{
+    tagsAttempted: number;
+    tagsSynced: number;
+    associationsAttempted: number;
+    associationsSynced: number;
+    unsupportedPersonalAccount?: boolean;
+  }> {
+    if (!this.sock || this.state.status !== 'connected') {
+      return {
+        tagsAttempted: 0,
+        tagsSynced: 0,
+        associationsAttempted: 0,
+        associationsSynced: 0,
+      };
+    }
+
+    if (this.state.isBusinessAccount === false) {
+      return {
+        tagsAttempted: 0,
+        tagsSynced: 0,
+        associationsAttempted: 0,
+        associationsSynced: 0,
+        unsupportedPersonalAccount: true,
+      };
+    }
+
+    const unsyncedTags = this.repo.listUnsyncedTags();
+    let tagsSynced = 0;
+    for (const tag of unsyncedTags) {
+      const res = await this.syncTagToWhatsApp(tag);
+      if (res.synced) tagsSynced += 1;
+    }
+
+    const pendingAssoc = this.repo.listPendingWaLabelAssociations();
+    let associationsSynced = 0;
+    for (const item of pendingAssoc) {
+      const tag = this.repo.getTag(item.tag_id);
+      if (!tag) {
+        this.repo.clearWaLabelAssociationQueue(item.conversation_jid, item.tag_id);
+        continue;
+      }
+      const res = await this.syncChatLabelChangesToWhatsApp(item.conversation_jid, {
+        addedTags: item.action === 'add' ? [tag] : [],
+        removedTags: item.action === 'remove' ? [tag] : [],
+      });
+      if (res.synced > 0) {
+        associationsSynced += res.synced;
+      }
+    }
+
+    if (tagsSynced > 0 || associationsSynced > 0) {
+      this.io?.emit('tags:updated', { tags: this.repo.listTags() });
+      this.io?.emit('chat:updated', { historySync: this.state.historySync });
+    }
+
+    return {
+      tagsAttempted: unsyncedTags.length,
+      tagsSynced,
+      associationsAttempted: pendingAssoc.length,
+      associationsSynced,
+    };
+  }
+
+  async syncAllLabelsWithWhatsApp(): Promise<{
+    ok: boolean;
+    message: string;
+    unsupportedPersonalAccount?: boolean;
+    tagsSynced: number;
+    associationsSynced: number;
+  }> {
+    if (!this.sock || this.state.status !== 'connected') {
+      return {
+        ok: false,
+        message: 'WhatsApp belum terhubung.',
+        tagsSynced: 0,
+        associationsSynced: 0,
+      };
+    }
+
+    if (this.state.isBusinessAccount === false) {
+      return {
+        ok: false,
+        unsupportedPersonalAccount: true,
+        message:
+          'Akun terdeteksi sebagai WhatsApp Personal. Sinkronisasi label chat ke WhatsApp Web hanya tersedia untuk WhatsApp Business.',
+        tagsSynced: 0,
+        associationsSynced: 0,
+      };
+    }
+
+    try {
+      await this.sock.resyncAppState(['regular'], false);
+    } catch {
+      // ignore resync error if state key is still initializing and proceed with pushing pending items
+    }
+
+    const pushRes = await this.syncPendingLabelsToWhatsApp();
+    this.io?.emit('tags:updated', { tags: this.repo.listTags() });
+    this.io?.emit('chat:updated', { historySync: this.state.historySync });
+
+    return {
+      ok: true,
+      message: `Sinkronisasi label WhatsApp selesai (${pushRes.tagsSynced} label, ${pushRes.associationsSynced} tautan chat disinkronkan).`,
+      tagsSynced: pushRes.tagsSynced,
+      associationsSynced: pushRes.associationsSynced,
+    };
   }
 
   async shutdown(): Promise<void> {

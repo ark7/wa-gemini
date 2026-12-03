@@ -3,6 +3,18 @@ import multer from 'multer';
 import { z } from 'zod';
 import type { AppRepository } from '../db/repositories.js';
 import type { OrchestratorService } from '../services/orchestrator.js';
+import type { ConversationSort, ConversationTab } from '../types.js';
+
+const VALID_TABS = new Set<ConversationTab>(['unanswered', 'responded', 'needs_supervisor', 'auto', 'all']);
+const VALID_SORTS = new Set<ConversationSort>([
+  'auto',
+  'latest',
+  'oldest_unanswered',
+  'priority',
+  'unread_desc',
+  'name_asc',
+  'name_desc',
+]);
 
 const mediaUpload = multer({
   storage: multer.memoryStorage(),
@@ -16,18 +28,45 @@ export function createConversationsRouter(
   const router = Router();
 
   router.get('/', (req, res) => {
-    const tab = (req.query.tab as 'unanswered' | 'needs_supervisor' | 'auto' | 'all') || 'all';
+    const rawTab = typeof req.query.tab === 'string' ? req.query.tab : 'all';
+    const tab: ConversationTab = VALID_TABS.has(rawTab as ConversationTab)
+      ? (rawTab as ConversationTab)
+      : 'all';
     const stage = (req.query.stage as string) || 'all';
     const tagId = (req.query.tagId as string) || 'all';
+    const rawTagIds = typeof req.query.tagIds === 'string' ? req.query.tagIds : '';
+    const tagIds = rawTagIds
+      ? rawTagIds
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+      : undefined;
+    const rawSort = typeof req.query.sort === 'string' ? req.query.sort : 'auto';
+    const sort: ConversationSort = VALID_SORTS.has(rawSort as ConversationSort)
+      ? (rawSort as ConversationSort)
+      : 'auto';
     const q = (req.query.q as string) || '';
+    const page = Number(req.query.page || 1) || 1;
+    const limit = Number(req.query.limit || 25) || 25;
 
-    const items = repo.listConversations({ tab, stage, tagId, q });
+    const { conversations: items, pagination } = repo.listConversationsPaginated({
+      tab,
+      stage,
+      tagId,
+      tagIds,
+      q,
+      sort,
+      page,
+      limit,
+    });
     const summary = repo.getDashboardSummary();
 
     res.json({
       conversations: items,
+      pagination,
       counts: {
         unanswered: summary.kpis.unansweredCount,
+        responded: summary.kpis.respondedCount,
         needs_supervisor: summary.kpis.needsSupervisorCount,
         auto: summary.kpis.autoModeCount,
         all: summary.kpis.totalConversations,
@@ -42,9 +81,40 @@ export function createConversationsRouter(
       res.status(404).json({ error: 'Percakapan tidak ditemukan' });
       return;
     }
-    const messages = repo.listMessages(jid, 150);
+    const limit = Number(req.query.limit || 50) || 50;
+    const rawBefore = req.query.before !== undefined ? Number(req.query.before) : undefined;
+    const beforeTimestamp =
+      rawBefore !== undefined && Number.isFinite(rawBefore) ? rawBefore : undefined;
+    const beforeId = typeof req.query.beforeId === 'string' ? req.query.beforeId : undefined;
+
+    const { messages, pagination: messagePagination } = repo.listMessagesPaginated(jid, {
+      limit,
+      beforeTimestamp,
+      beforeId,
+    });
     const pendingDraft = repo.getLatestPendingDraft(jid);
-    res.json({ conversation, messages, pendingDraft });
+    res.json({ conversation, messages, messagePagination, pendingDraft });
+  });
+
+  router.get('/:jid/messages', (req, res) => {
+    const jid = decodeURIComponent(req.params.jid);
+    const conversation = repo.getConversation(jid);
+    if (!conversation) {
+      res.status(404).json({ error: 'Percakapan tidak ditemukan' });
+      return;
+    }
+    const limit = Number(req.query.limit || 50) || 50;
+    const rawBefore = req.query.before !== undefined ? Number(req.query.before) : undefined;
+    const beforeTimestamp =
+      rawBefore !== undefined && Number.isFinite(rawBefore) ? rawBefore : undefined;
+    const beforeId = typeof req.query.beforeId === 'string' ? req.query.beforeId : undefined;
+
+    const result = repo.listMessagesPaginated(jid, {
+      limit,
+      beforeTimestamp,
+      beforeId,
+    });
+    res.json(result);
   });
 
   const modeSchema = z.object({

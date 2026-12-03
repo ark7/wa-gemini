@@ -11,6 +11,7 @@ import {
   Sparkles,
   Users,
 } from 'lucide-react';
+import { formatIndonesianPhone } from '../lib/phone';
 import type { MaskedSettings, WhatsAppStatus } from '../types';
 
 export type NavTab =
@@ -181,7 +182,7 @@ export function Sidebar({
           </div>
           {waStatus.account && (
             <p className="mt-1 truncate text-[11px] text-slate-500">
-              +{waStatus.account.phone} ({waStatus.account.name})
+              {formatIndonesianPhone(waStatus.account.phone)} ({waStatus.account.name})
             </p>
           )}
           <div className="mt-2 border-t border-slate-200 pt-2">

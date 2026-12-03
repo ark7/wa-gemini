@@ -10,6 +10,7 @@ import { Server as SocketServer } from 'socket.io';
 import { createDatabase } from './db/database.js';
 import { AppRepository } from './db/repositories.js';
 import { LlmService, type LlmServiceInterface } from './services/llm.js';
+import { KbSourcesService } from './services/kbSources.js';
 import { RagService } from './services/rag.js';
 import { TrainerService } from './services/trainer.js';
 import { WhatsAppService } from './services/whatsapp.js';
@@ -42,6 +43,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const repo = new AppRepository(db);
   const llm = options.llmService || new LlmService(repo);
   const rag = new RagService(repo, llm);
+  const kbSources = new KbSourcesService(repo, rag);
   const trainer = new TrainerService(repo, llm, rag);
   const whatsapp = new WhatsAppService(repo, options.authDir);
   const gdrive = new GoogleDriveService(repo);
@@ -74,7 +76,14 @@ export function createApp(options: CreateAppOptions = {}) {
   updater.attachSocketServer(io);
 
   app.use(cors());
-  app.use(express.json({ limit: '5mb' }));
+  app.use(
+    express.json({
+      limit: '5mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    }),
+  );
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, whatsapp: whatsapp.getStatus().status });
@@ -83,8 +92,8 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use('/api/whatsapp', createWhatsappRouter(whatsapp, orchestrator));
   app.use('/api/conversations', createConversationsRouter(repo, orchestrator));
   app.use('/api/contacts', createContactsRouter(repo, whatsapp, io));
-  app.use('/api', createLeadsRouter(repo));
-  app.use('/api/knowledge', createKnowledgeRouter(repo, rag));
+  app.use('/api', createLeadsRouter(repo, whatsapp, io));
+  app.use('/api/knowledge', createKnowledgeRouter(repo, rag, kbSources, io));
   app.use('/api', createTrainingRouter(repo, trainer));
   app.use('/api/dashboard', createDashboardRouter(repo));
   app.use('/api/settings', createSettingsRouter(repo, llm));
@@ -117,6 +126,7 @@ export function createApp(options: CreateAppOptions = {}) {
     repo,
     llm,
     rag,
+    kbSources,
     trainer,
     whatsapp,
     orchestrator,

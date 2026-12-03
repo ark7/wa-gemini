@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { tryNormalizeWhatsAppPhone } from '../db/repositories.js';
 import type { WhatsAppService } from '../services/whatsapp.js';
 import type { OrchestratorService } from '../services/orchestrator.js';
 
@@ -32,6 +33,28 @@ export function createWhatsappRouter(
     }
   });
 
+  router.post('/reset-session', async (_req, res) => {
+    try {
+      await whatsapp.resetAuthSession();
+      res.json(whatsapp.getStatus());
+    } catch (err) {
+      res
+        .status(500)
+        .json({ error: err instanceof Error ? err.message : 'Gagal mereset sesi WhatsApp' });
+    }
+  });
+
+  router.post('/sync-contacts', async (_req, res) => {
+    try {
+      const result = await whatsapp.syncWhatsAppContactsNow();
+      res.json(result);
+    } catch (err) {
+      res
+        .status(500)
+        .json({ error: err instanceof Error ? err.message : 'Gagal sinkronisasi kontak WA' });
+    }
+  });
+
   const simulateSchema = z.object({
     phone: z.string().min(4),
     name: z.string().min(1),
@@ -46,7 +69,10 @@ export function createWhatsappRouter(
       return;
     }
 
-    const digits = parsed.data.phone.replace(/\D/g, '') || '6281234567890';
+    const digits =
+      tryNormalizeWhatsAppPhone(parsed.data.phone) ||
+      parsed.data.phone.replace(/\D/g, '') ||
+      '6281234567890';
     const jid = `${digits}@sim.local`;
     const result = await orchestrator.handleIncomingMessage({
       jid,

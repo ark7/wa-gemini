@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { AiMode, LlmProvider, MaskedSettings } from '../types';
+import { GuideHelpButton } from './GuideHelpButton';
 
 interface SettingsViewProps {
   settings: MaskedSettings | null;
@@ -352,14 +353,17 @@ export function SettingsView({ settings, onSettingsUpdated }: SettingsViewProps)
               disimpan lokal di SQLite perangkat Anda.
             </p>
           </div>
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
-          >
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            Simpan Pengaturan
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <GuideHelpButton tab="settings" topicId="settings-provider" label="Panduan AI" />
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Simpan Pengaturan
+            </button>
+          </div>
         </div>
 
         {saveMsg && (
@@ -574,9 +578,17 @@ export function SettingsView({ settings, onSettingsUpdated }: SettingsViewProps)
 
         {/* Automation & Guardrails */}
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-          <div className="mb-4 flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-emerald-600" />
-            <h3 className="font-semibold text-slate-900">Mode Otomatisasi & Guardrails</h3>
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-emerald-600" />
+              <h3 className="font-semibold text-slate-900">Mode Otomatisasi & Guardrails</h3>
+            </div>
+            <GuideHelpButton
+              tab="settings"
+              topicId="settings-safety"
+              compact
+              label="Panduan Keamanan"
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

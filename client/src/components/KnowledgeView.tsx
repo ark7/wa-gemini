@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { DocumentCategory, KbDocument, RagSourceRef } from '../types';
+import { KnowledgeSourcesPanel } from './KnowledgeSourcesPanel';
+import { GuideHelpButton } from './GuideHelpButton';
 
 const SAMPLE_PLAYBOOK = `# Katalog Produk & Script Closing
 
@@ -30,7 +32,7 @@ const SAMPLE_PLAYBOOK = `# Katalog Produk & Script Closing
 ## Script Penanganan Keberatan "Kemahalan"
 - Validasi kebutuhan customer, jelaskan penghematan waktu admin & potensi kenaikan closing dari Paket Pro, lalu tawarkan mulai dari Paket Starter atau promo HARIINI15.`;
 
-export function KnowledgeView() {
+export function KnowledgeView({ refreshSignal = 0 }: { refreshSignal?: number }) {
   const [docs, setDocs] = useState<KbDocument[]>([]);
   const [category, setCategory] = useState<DocumentCategory>('product');
   const [uploading, setUploading] = useState(false);
@@ -54,7 +56,7 @@ export function KnowledgeView() {
 
   useEffect(() => {
     loadDocs().catch(() => {});
-  }, []);
+  }, [refreshSignal]);
 
   const handleFileUpload = async (files: FileList | null) => {
     if (!files || !files.length) return;
@@ -138,18 +140,25 @@ export function KnowledgeView() {
               sumber fakta akurat saat AI membalas customer.
             </p>
           </div>
-          <button
-            onClick={handleReindex}
-            disabled={reindexing}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            {reindexing ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <RefreshCw className="h-4 w-4" />
-            )}
-            Re-index Embeddings
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <GuideHelpButton
+              tab="knowledge"
+              topicId="knowledge-upload"
+              label="Panduan Knowledge RAG"
+            />
+            <button
+              onClick={handleReindex}
+              disabled={reindexing}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {reindexing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="h-4 w-4" />
+              )}
+              Re-index Embeddings
+            </button>
+          </div>
         </div>
 
         {message && (
@@ -261,11 +270,26 @@ export function KnowledgeView() {
           </form>
         </div>
 
+        {/* External Sources (URL / API / Webhook) */}
+        <KnowledgeSourcesPanel
+          refreshSignal={refreshSignal}
+          onDocumentsChanged={loadDocs}
+          onNotice={(text) => setMessage(text)}
+        />
+
         {/* RAG Tester */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="mb-3 flex items-center gap-2">
-            <Search className="h-5 w-5 text-indigo-600" />
-            <h3 className="font-semibold text-slate-900">Uji Pencarian RAG (Retrieval Tester)</h3>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Search className="h-5 w-5 text-indigo-600" />
+              <h3 className="font-semibold text-slate-900">Uji Pencarian RAG (Retrieval Tester)</h3>
+            </div>
+            <GuideHelpButton
+              tab="knowledge"
+              topicId="knowledge-rag-test"
+              compact
+              label="Panduan Uji RAG"
+            />
           </div>
           <form onSubmit={handleSearch} className="flex gap-2">
             <input

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { AnonymizedTurn, Persona, ScenarioTag, TrainingSample } from '../types';
+import { GuideHelpButton } from './GuideHelpButton';
 
 export function PersonaTrainerView() {
   const [subTab, setSubTab] = useState<'personas' | 'train' | 'samples'>('personas');
@@ -170,31 +171,34 @@ export function PersonaTrainerView() {
               tersebut, lalu simpan sebagai Persona yang siap pakai & diuji.
             </p>
           </div>
-          <div className="flex rounded-xl bg-slate-200/70 p-1 text-xs font-semibold">
-            <button
-              onClick={() => setSubTab('personas')}
-              className={`rounded-lg px-3.5 py-1.5 transition ${
-                subTab === 'personas' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              Daftar Persona ({personas.length})
-            </button>
-            <button
-              onClick={() => setSubTab('train')}
-              className={`rounded-lg px-3.5 py-1.5 transition ${
-                subTab === 'train' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              Latih Model Persona
-            </button>
-            <button
-              onClick={() => setSubTab('samples')}
-              className={`rounded-lg px-3.5 py-1.5 transition ${
-                subTab === 'samples' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              Bank Sample Anonim ({samples.length})
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <GuideHelpButton tab="trainer" label="Panduan Persona" />
+            <div className="flex rounded-xl bg-slate-200/70 p-1 text-xs font-semibold">
+              <button
+                onClick={() => setSubTab('personas')}
+                className={`rounded-lg px-3.5 py-1.5 transition ${
+                  subTab === 'personas' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Daftar Persona ({personas.length})
+              </button>
+              <button
+                onClick={() => setSubTab('train')}
+                className={`rounded-lg px-3.5 py-1.5 transition ${
+                  subTab === 'train' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Latih Model Persona
+              </button>
+              <button
+                onClick={() => setSubTab('samples')}
+                className={`rounded-lg px-3.5 py-1.5 transition ${
+                  subTab === 'samples' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Bank Sample Anonim ({samples.length})
+              </button>
+            </div>
           </div>
         </div>
 
@@ -289,13 +293,21 @@ export function PersonaTrainerView() {
             {activePersona && (
               <div className="space-y-5 lg:col-span-2">
                 <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-                  <div className="mb-3 flex items-center justify-between">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-bold text-slate-900">
                       {activePersona.avatar_emoji} Profil Gaya Hasil Latih — {activePersona.name}
                     </h3>
-                    <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
-                      Versi v{activePersona.version}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <GuideHelpButton
+                        tab="trainer"
+                        topicId="trainer-persona"
+                        compact
+                        label="Panduan Edit"
+                      />
+                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                        Versi v{activePersona.version}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
@@ -347,9 +359,17 @@ export function PersonaTrainerView() {
 
                 {/* Sandbox Uji Persona */}
                 <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-                  <div className="mb-3 flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-indigo-600" />
-                    <h3 className="font-semibold text-slate-900">Sandbox Uji Persona</h3>
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-indigo-600" />
+                      <h3 className="font-semibold text-slate-900">Sandbox Uji Persona</h3>
+                    </div>
+                    <GuideHelpButton
+                      tab="trainer"
+                      topicId="trainer-sandbox"
+                      compact
+                      label="Panduan Sandbox"
+                    />
                   </div>
                   <form onSubmit={handleTestPersona} className="flex gap-2">
                     <input
@@ -535,17 +555,25 @@ export function PersonaTrainerView() {
         {subTab === 'samples' && (
           <div className="space-y-6">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <div className="mb-3 flex items-center gap-2">
-                <Shield className="h-5 w-5 text-emerald-600" />
-                <div>
-                  <h3 className="font-semibold text-slate-900">
-                    Import / Tempel Sebagian Chat (Otomatis Anonim Tanpa Nama Asli)
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Tempel export WhatsApp atau dialog Customer/Admin — nama asli otomatis disensor
-                    menjadi [NAMA_CUSTOMER] dan peran diubah menjadi CUSTOMER & AGENT.
-                  </p>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-5 w-5 text-emerald-600" />
+                  <div>
+                    <h3 className="font-semibold text-slate-900">
+                      Import / Tempel Sebagian Chat (Otomatis Anonim Tanpa Nama Asli)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Tempel export WhatsApp atau dialog Customer/Admin — nama asli otomatis disensor
+                      menjadi [NAMA_CUSTOMER] dan peran diubah menjadi CUSTOMER & AGENT.
+                    </p>
+                  </div>
                 </div>
+                <GuideHelpButton
+                  tab="trainer"
+                  topicId="trainer-anonymizer"
+                  compact
+                  label="Panduan Anonimizer"
+                />
               </div>
 
               <textarea

@@ -1,6 +1,6 @@
 {
   "name": "wa-gemini",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "private": true,
   "description": "WhatsApp Web AI Sales & Supervisor Workspace with BYOK LLM, RAG, Mixing Directive, and Persona Training",
   "scripts": {

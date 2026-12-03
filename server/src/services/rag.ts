@@ -1,6 +1,6 @@
 import { extractText } from 'unpdf';
 import { AppRepository } from '../db/repositories.js';
-import type { DocumentCategory, KbDocument, RagSourceRef } from '../types.js';
+import type { DocumentCategory, KbDocument, KbFileType, RagSourceRef } from '../types.js';
 import type { LlmServiceInterface } from './llm.js';
 
 export function cosineSimilarity(a: number[], b: number[]): number {
@@ -167,9 +167,11 @@ export class RagService {
   async ingestDocument(input: {
     title: string;
     filename: string;
-    fileType: 'pdf' | 'txt' | 'md';
+    fileType: KbFileType;
     category: DocumentCategory;
     content: string;
+    sourceId?: string | null;
+    replaceDocumentId?: string | null;
   }): Promise<KbDocument> {
     const textChunks = chunkText(input.content);
     const chunksWithEmbeddings: Array<{
@@ -189,14 +191,24 @@ export class RagService {
       chunksWithEmbeddings.push({ chunk_index: i, content: text, embedding });
     }
 
-    return this.repo.createKbDocument({
+    const docPayload = {
       title: input.title.trim() || input.filename,
       filename: input.filename,
       file_type: input.fileType,
       category: input.category,
+      source_id: input.sourceId ?? null,
       content: input.content,
       chunks: chunksWithEmbeddings,
-    });
+    };
+
+    if (input.replaceDocumentId) {
+      const replaced = this.repo.replaceKbDocument(input.replaceDocumentId, docPayload);
+      if (replaced) {
+        return replaced;
+      }
+    }
+
+    return this.repo.createKbDocument(docPayload);
   }
 
   async reindexAllDocuments(): Promise<{ documents: number; chunksEmbedded: number }> {

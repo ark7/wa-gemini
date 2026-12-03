@@ -1,0 +1,23 @@
+// 20 official WhatsApp Business Label palette colors (indices 0..19)
+export const WA_LABEL_COLORS: readonly string[] = [
+  '#FF9485',
+  '#64C4FF',
+  '#FFD429',
+  '#DFAEF0',
+  '#99B6C1',
+  '#55CCB3',
+  '#FF9DFF',
+  '#D3A91D',
+  '#6D7CCE',
+  '#D7E752',
+  '#00D0E2',
+  '#FFC5C7',
+  '#93CEAC',
+  '#F74848',
+  '#00A0F2',
+  '#83E422',
+  '#FFAF04',
+  '#B5EBFF',
+  '#9BA6FF',
+  '#9368CF',
+];

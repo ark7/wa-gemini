@@ -37,6 +37,7 @@ import type {
 } from '../types';
 import type { NavTab } from './Sidebar';
 import { DriveMediaPanel } from './DriveMediaPanel';
+import { GuideHelpButton } from './GuideHelpButton';
 
 interface SetupGuideViewProps {
   summary: DashboardSummary | null;
@@ -426,7 +427,9 @@ export function SetupGuideView({
             </div>
           </div>
 
-          <div className="flex flex-wrap rounded-xl bg-slate-200/70 p-1 text-xs font-semibold">
+          <div className="flex flex-wrap items-center gap-2">
+            <GuideHelpButton tab="guide" topicId="guide-checklist" label="Panduan Setup" />
+            <div className="flex flex-wrap rounded-xl bg-slate-200/70 p-1 text-xs font-semibold">
             <button
               onClick={() => setSubTab('checklist')}
               className={`rounded-lg px-3 py-1.5 transition ${
@@ -456,14 +459,15 @@ export function SetupGuideView({
                 </span>
               )}
             </button>
-            <button
-              onClick={() => setSubTab('windows')}
-              className={`rounded-lg px-3 py-1.5 transition ${
-                subTab === 'windows' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              Panduan Windows CS
-            </button>
+              <button
+                onClick={() => setSubTab('windows')}
+                className={`rounded-lg px-3 py-1.5 transition ${
+                  subTab === 'windows' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Panduan Windows CS
+              </button>
+            </div>
           </div>
         </div>
 
@@ -523,11 +527,13 @@ export function SetupGuideView({
               </div>
               <div className="grid grid-cols-1 gap-4 text-xs text-slate-700 md:grid-cols-3">
                 <div className="rounded-xl border border-slate-100 bg-slate-50 p-4">
-                  <p className="font-bold text-slate-900">Tab "Belum Dijawab" & "Perlu Arahan"</p>
+                  <p className="font-bold text-slate-900">
+                    Tab &ldquo;Belum Direspon&rdquo;, Multi-Label &amp; Sorting SLA
+                  </p>
                   <p className="mt-1">
-                    Prioritaskan chat yang masuk ke 2 tab ini. Di mode <strong>Hybrid</strong>, AI
-                    sudah menyiapkan draft balasan + sitasi brosur RAG. Supervisor tinggal klik{' '}
-                    <strong>Kirim</strong> atau beri arahan tambahan.
+                    Fokus bersihkan tab <strong>Belum Direspon</strong> dahulu (urut tunggu
+                    terlama). Pakai chip multi-label, pencarian label/nama/nomor <code>08...</code>,
+                    serta tombol <strong>Sync</strong> untuk menyamakan nama &amp; label WA Business.
                   </p>
                 </div>
                 <div className="rounded-xl border border-slate-100 bg-slate-50 p-4">
@@ -583,21 +589,29 @@ export function SetupGuideView({
                     </p>
                   </div>
                 </div>
-                <span
-                  className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                    gdriveStatus?.configured
-                      ? 'bg-emerald-100 text-emerald-700'
+                <div className="flex flex-wrap items-center gap-2">
+                  <GuideHelpButton
+                    tab="guide"
+                    topicId="guide-gdrive"
+                    compact
+                    label="Panduan Drive"
+                  />
+                  <span
+                    className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                      gdriveStatus?.configured
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : gdriveStatus?.oauthConnected
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {gdriveStatus?.configured
+                      ? 'Siap Sinkronisasi'
                       : gdriveStatus?.oauthConnected
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {gdriveStatus?.configured
-                    ? 'Siap Sinkronisasi'
-                    : gdriveStatus?.oauthConnected
-                      ? 'Pilih Folder Workspace'
-                      : 'Belum Sign-In'}
-                </span>
+                        ? 'Pilih Folder Workspace'
+                        : 'Belum Sign-In'}
+                  </span>
+                </div>
               </div>
 
               {/* Google Sign-In Account Card */}
@@ -1064,6 +1078,12 @@ export function SetupGuideView({
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <GuideHelpButton
+                    tab="guide"
+                    topicId="guide-windows-update"
+                    compact
+                    label="Panduan Update"
+                  />
                   <button
                     type="button"
                     onClick={handleCheckUpdate}
@@ -1258,17 +1278,25 @@ export function SetupGuideView({
         {/* SUBTAB 4: WINDOWS GUIDE */}
         {subTab === 'windows' && (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-            <div className="mb-4 flex items-center gap-2.5">
-              <Monitor className="h-5 w-5 text-indigo-600" />
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Panduan Instalasi & Update di PC Windows (Tim Customer Service)
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Tersedia Aplikasi Desktop Windows 1-Klik (<code>.exe</code>) dengan Node.js 22
-                  tertanam & System Tray (tanpa perlu install Node.js, Git, atau buka CMD).
-                </p>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5">
+                <Monitor className="h-5 w-5 text-indigo-600" />
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Panduan Instalasi & Update di PC Windows (Tim Customer Service)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Tersedia Aplikasi Desktop Windows 1-Klik (<code>.exe</code>) dengan Node.js 22
+                    tertanam, Form Intervensi URL/Port Startup &amp; System Tray (tanpa perlu CMD).
+                  </p>
+                </div>
               </div>
+              <GuideHelpButton
+                tab="guide"
+                topicId="guide-windows-update"
+                compact
+                label="Panduan Windows & Port"
+              />
             </div>
 
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -1294,7 +1322,14 @@ export function SetupGuideView({
                       <strong>Windows System Tray</strong>.
                     </li>
                     <li>
-                      Database chat & sesi WhatsApp disimpan terpisah di{' '}
+                      <strong>Intervensi URL / Port Startup &amp; Tray:</strong> jika port{' '}
+                      <code>3001</code> dipakai aplikasi lain atau ingin menyambung ke server LAN
+                      kantor, layar startup otomatis menampilkan rekomendasi port kosong serta form{' '}
+                      <strong>Ganti URL / Port Server</strong> (juga tersedia kapan saja di klik
+                      kanan ikon <strong>System Tray → Ganti URL / Port Server...</strong>).
+                    </li>
+                    <li>
+                      Database chat &amp; sesi WhatsApp disimpan terpisah di{' '}
                       <code>%APPDATA%\WA-Gemini\data</code> sehingga tetap aman saat upgrade versi.
                     </li>
                   </ol>

@@ -206,7 +206,73 @@ export function createDatabase(dbPath?: string): DatabaseSync {
 
     CREATE INDEX IF NOT EXISTS idx_contacts_phone ON contacts(phone);
     CREATE INDEX IF NOT EXISTS idx_contacts_synced ON contacts(wa_synced, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS wa_identity_links (
+      lid_jid TEXT PRIMARY KEY,
+      pn_jid TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_wa_identity_pn ON wa_identity_links(pn_jid);
+
+    CREATE TABLE IF NOT EXISTS wa_label_sync_queue (
+      conversation_jid TEXT NOT NULL,
+      tag_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (conversation_jid, tag_id),
+      FOREIGN KEY (conversation_jid) REFERENCES conversations(jid) ON DELETE CASCADE,
+      FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS kb_sources (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'product',
+      url TEXT NOT NULL DEFAULT '',
+      http_method TEXT NOT NULL DEFAULT 'GET',
+      query_params_json TEXT NOT NULL DEFAULT '[]',
+      headers_json TEXT NOT NULL DEFAULT '[]',
+      body_json TEXT NOT NULL DEFAULT '',
+      data_path TEXT NOT NULL DEFAULT '',
+      auth_type TEXT NOT NULL DEFAULT 'none',
+      auth_config_json TEXT NOT NULL DEFAULT '{}',
+      webhook_secret TEXT NOT NULL DEFAULT '',
+      webhook_mode TEXT NOT NULL DEFAULT 'replace',
+      document_id TEXT,
+      last_synced_at INTEGER,
+      last_status TEXT NOT NULL DEFAULT 'idle',
+      last_error TEXT NOT NULL DEFAULT '',
+      last_item_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
+
+  const kbDocCols = db.prepare('PRAGMA table_info(kb_documents)').all() as Array<{ name: string }>;
+  const existingKbDocCols = new Set(kbDocCols.map((c) => c.name));
+  if (!existingKbDocCols.has('source_id')) {
+    db.exec('ALTER TABLE kb_documents ADD COLUMN source_id TEXT');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_kb_docs_source ON kb_documents(source_id);');
+
+  const tagCols = db.prepare('PRAGMA table_info(tags)').all() as Array<{ name: string }>;
+  const existingTagCols = new Set(tagCols.map((c) => c.name));
+  if (!existingTagCols.has('wa_label_id')) {
+    db.exec('ALTER TABLE tags ADD COLUMN wa_label_id TEXT');
+  }
+  if (!existingTagCols.has('wa_color_index')) {
+    db.exec('ALTER TABLE tags ADD COLUMN wa_color_index INTEGER');
+  }
+  if (!existingTagCols.has('wa_synced')) {
+    db.exec('ALTER TABLE tags ADD COLUMN wa_synced INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!existingTagCols.has('wa_sync_error')) {
+    db.exec("ALTER TABLE tags ADD COLUMN wa_sync_error TEXT NOT NULL DEFAULT ''");
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_tags_wa_label_id ON tags(wa_label_id);');
 
   const msgCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
   const existingMsgCols = new Set(msgCols.map((c) => c.name));
@@ -215,6 +281,35 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       db.exec(`ALTER TABLE messages ADD COLUMN ${col} TEXT`);
     }
   }
+
+  // Deduplicate any historical wa_message_id collisions before creating unique partial index
+  try {
+    db.exec(`
+      DELETE FROM messages
+      WHERE wa_message_id IS NOT NULL
+        AND rowid NOT IN (
+          SELECT MIN(rowid)
+          FROM messages
+          WHERE wa_message_id IS NOT NULL
+          GROUP BY conversation_jid, wa_message_id
+        );
+      CREATE INDEX IF NOT EXISTS idx_conv_last_msg ON conversations(last_message_at DESC, updated_at DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_conv_wa_id ON messages(conversation_jid, wa_message_id) WHERE wa_message_id IS NOT NULL;
+    `);
+  } catch {
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_last_msg ON conversations(last_message_at DESC, updated_at DESC);`);
+  }
+
+  // Normalize any existing Indonesian 0-prefixed non-LID conversation phones to 62
+  db.exec(`
+    UPDATE conversations
+    SET
+      name = CASE WHEN name = phone THEN '62' || substr(phone, 2) ELSE name END,
+      phone = '62' || substr(phone, 2)
+    WHERE jid NOT LIKE '%@lid'
+      AND phone LIKE '0%'
+      AND length(phone) >= 8;
+  `);
 
   seedDefaults(db);
   return db;
