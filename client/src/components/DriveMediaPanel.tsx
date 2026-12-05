@@ -2,15 +2,19 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  Eye,
   File,
+  FileSpreadsheet,
   FileText,
   Film,
   Folder,
   FolderCheck,
+  GripVertical,
   HardDrive,
   Home,
   Image as ImageIcon,
   Loader2,
+  Music,
   Pin,
   RefreshCw,
   Search,
@@ -19,6 +23,13 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import {
+  detectViewerTab,
+  GOOGLE_DOC_MIME,
+  GOOGLE_SHEET_MIME,
+  setDragPayload,
+} from '../lib/dnd';
+import type { ViewerOpenRequest } from './FileViewerStack';
 import type {
   Conversation,
   DriveBrowseItem,
@@ -33,6 +44,7 @@ interface DriveMediaPanelProps {
   onMediaSent?: (conversation: Conversation) => void;
   onDefaultFolderChanged?: (status: GDriveStatus) => void;
   onOpenSetup?: () => void;
+  onOpenInViewer?: (req: ViewerOpenRequest) => void;
 }
 
 type FilterOption = 'all' | MediaType;
@@ -41,6 +53,7 @@ const FILTER_OPTIONS: Array<{ id: FilterOption; label: string }> = [
   { id: 'all', label: 'Semua' },
   { id: 'image', label: 'Gambar' },
   { id: 'video', label: 'Video' },
+  { id: 'audio', label: 'Audio' },
   { id: 'pdf', label: 'PDF' },
   { id: 'document', label: 'Dokumen' },
 ];
@@ -53,7 +66,21 @@ function formatBytes(raw?: string): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function MediaTypeBadge({ type }: { type?: MediaType }) {
+function MediaTypeBadge({ type, mimeType }: { type?: MediaType; mimeType?: string }) {
+  if (mimeType === GOOGLE_DOC_MIME) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+        <FileText className="h-2.5 w-2.5" /> Google Docs
+      </span>
+    );
+  }
+  if (mimeType === GOOGLE_SHEET_MIME) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+        <FileSpreadsheet className="h-2.5 w-2.5" /> Google Sheets
+      </span>
+    );
+  }
   switch (type) {
     case 'image':
       return (
@@ -65,6 +92,12 @@ function MediaTypeBadge({ type }: { type?: MediaType }) {
       return (
         <span className="inline-flex items-center gap-1 rounded bg-purple-50 px-1.5 py-0.5 text-[10px] font-medium text-purple-700">
           <Film className="h-2.5 w-2.5" /> Video
+        </span>
+      );
+    case 'audio':
+      return (
+        <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+          <Music className="h-2.5 w-2.5" /> Audio
         </span>
       );
     case 'pdf':
@@ -88,6 +121,7 @@ export function DriveMediaPanel({
   onMediaSent,
   onDefaultFolderChanged,
   onOpenSetup,
+  onOpenInViewer,
 }: DriveMediaPanelProps) {
   const [status, setStatus] = useState<GDriveStatus | null>(null);
   const [browseData, setBrowseData] = useState<DriveBrowseResult | null>(null);
@@ -494,32 +528,62 @@ export function DriveMediaPanel({
                   browseData?.files.map((file) => {
                     const isSelected = selectedFile?.id === file.id;
                     const sizeText = formatBytes(file.size);
+                    const viewerTab = detectViewerTab(file.mimeType, file.name);
                     return (
                       <div
                         key={file.id}
-                        onClick={() => setSelectedFile(isSelected ? null : file)}
+                        draggable
+                        onDragStart={(e) =>
+                          setDragPayload(e.dataTransfer, {
+                            kind: 'drive-file',
+                            fileId: file.id,
+                            name: file.name,
+                            mimeType: file.mimeType,
+                            size: Number(file.size || 0) || undefined,
+                            mediaType: file.mediaType,
+                          })
+                        }
+                        onClick={() => {
+                          const nextSelected = isSelected ? null : file;
+                          setSelectedFile(nextSelected);
+                          if (nextSelected && viewerTab && onOpenInViewer) {
+                            onOpenInViewer({
+                              source: 'drive',
+                              pathOrId: file.id,
+                              name: file.name,
+                              mimeType: file.mimeType,
+                            });
+                          }
+                        }}
+                        title="Klik untuk pilih, atau drag & drop ke Chat / Doc-Sheet Viewer"
                         className={`cursor-pointer rounded-lg border p-2 transition ${
                           isSelected
                             ? 'border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500'
                             : 'border-slate-200 bg-white hover:border-slate-300'
                         }`}
                       >
-                        <div className="flex items-start gap-2.5">
+                        <div className="flex items-center gap-2">
+                          <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-slate-300 hover:text-slate-500 active:cursor-grabbing" />
                           {file.mediaType === 'image' ? (
                             <img
                               src={`/api/gdrive/files/${encodeURIComponent(file.id)}/preview`}
                               alt={file.name}
                               loading="lazy"
-                              className="h-11 w-11 shrink-0 rounded-md border border-slate-200 bg-slate-100 object-cover"
+                              className="h-10 w-10 shrink-0 rounded-md border border-slate-200 bg-slate-100 object-cover"
                             />
                           ) : (
-                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-500">
-                              {file.mediaType === 'video' ? (
-                                <Film className="h-5 w-5 text-purple-600" />
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-500">
+                              {file.mimeType === GOOGLE_SHEET_MIME ||
+                              /\.(xlsx|xls|csv|tsv)$/i.test(file.name) ? (
+                                <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                              ) : file.mediaType === 'video' ? (
+                                <Film className="h-4 w-4 text-purple-600" />
+                              ) : file.mediaType === 'audio' ? (
+                                <Music className="h-4 w-4 text-amber-600" />
                               ) : file.mediaType === 'pdf' ? (
-                                <FileText className="h-5 w-5 text-rose-600" />
+                                <FileText className="h-4 w-4 text-rose-600" />
                               ) : (
-                                <File className="h-5 w-5 text-sky-600" />
+                                <File className="h-4 w-4 text-sky-600" />
                               )}
                             </div>
                           )}
@@ -528,12 +592,30 @@ export function DriveMediaPanel({
                               {file.name}
                             </p>
                             <div className="mt-1 flex items-center gap-1.5">
-                              <MediaTypeBadge type={file.mediaType} />
+                              <MediaTypeBadge type={file.mediaType} mimeType={file.mimeType} />
                               {sizeText && (
                                 <span className="text-[10px] text-slate-400">{sizeText}</span>
                               )}
                             </div>
                           </div>
+                          {viewerTab && onOpenInViewer && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenInViewer({
+                                  source: 'drive',
+                                  pathOrId: file.id,
+                                  name: file.name,
+                                  mimeType: file.mimeType,
+                                });
+                              }}
+                              title={`Buka di ${viewerTab === 'sheet' ? 'Sheet Viewer' : 'Doc Viewer'}`}
+                              className="shrink-0 rounded-md border border-indigo-200 bg-indigo-50 p-1 text-indigo-700 hover:bg-indigo-100"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -582,22 +664,42 @@ export function DriveMediaPanel({
             className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-500 focus:outline-none"
           />
 
-          <button
-            type="submit"
-            disabled={!selectedJid || sending || fileTooBig}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-          >
-            {sending ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Mengirim ke WhatsApp...
-              </>
-            ) : (
-              <>
-                <Send className="h-3.5 w-3.5" />
-                {selectedJid ? 'Kirim ke Pelanggan' : 'Pilih Chat Terlebih Dahulu'}
-              </>
+          <div className="flex items-center gap-1.5">
+            {onOpenInViewer && detectViewerTab(selectedFile.mimeType, selectedFile.name) && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenInViewer({
+                    source: 'drive',
+                    pathOrId: selectedFile.id,
+                    name: selectedFile.name,
+                    mimeType: selectedFile.mimeType,
+                  })
+                }
+                className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                title="Lihat / salin isi file di Doc/Sheet Viewer"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Viewer
+              </button>
             )}
-          </button>
+            <button
+              type="submit"
+              disabled={!selectedJid || sending || fileTooBig}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {sending ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Mengirim ke WhatsApp...
+                </>
+              ) : (
+                <>
+                  <Send className="h-3.5 w-3.5" />
+                  {selectedJid ? 'Kirim ke Pelanggan' : 'Pilih Chat Terlebih Dahulu'}
+                </>
+              )}
+            </button>
+          </div>
         </form>
       )}
     </div>

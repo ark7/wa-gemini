@@ -1,0 +1,358 @@
+import mammoth from 'mammoth';
+import { extractText } from 'unpdf';
+import * as XLSX from 'xlsx';
+import type {
+  DocViewerSection,
+  FileViewerPayload,
+  SheetViewerTab,
+} from '../types.js';
+
+export const MAX_VIEWER_FILE_BYTES = 15 * 1024 * 1024;
+export const MAX_DOC_TEXT_CHARS = 250_000;
+export const MAX_SHEET_ROWS = 2000;
+
+export const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
+export const GOOGLE_SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+
+export function classifyViewerKind(mimeType: string, fileName?: string): 'doc' | 'sheet' | null {
+  const mime = (mimeType || '').toLowerCase();
+  const ext = (fileName || '').toLowerCase();
+
+  if (
+    mime === GOOGLE_SHEET_MIME ||
+    mime === 'application/vnd.ms-excel' ||
+    mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+    mime === 'application/vnd.oasis.opendocument.spreadsheet' ||
+    mime === 'text/csv' ||
+    mime === 'text/tab-separated-values' ||
+    /\.(xlsx|xls|ods|csv|tsv)$/i.test(ext)
+  ) {
+    return 'sheet';
+  }
+
+  if (
+    mime === GOOGLE_DOC_MIME ||
+    mime === 'application/pdf' ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    mime === 'application/json' ||
+    mime.startsWith('text/') ||
+    /\.(pdf|docx|txt|md|markdown|html|htm|json|log|yaml|yml)$/i.test(ext)
+  ) {
+    return 'doc';
+  }
+
+  return null;
+}
+
+function detectDelimiter(sample: string): string {
+  const lines = sample.split(/\r?\n/).filter((l) => l.trim()).slice(0, 5);
+  if (lines.length === 0) return ',';
+  const countOutsideQuotes = (line: string, delim: string) => {
+    let inQuotes = false;
+    let count = 0;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          i += 1;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (!inQuotes && ch === delim) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+
+  const candidates = [',', ';', '\t'];
+  let best = ',';
+  let bestScore = -1;
+  for (const delim of candidates) {
+    const score = lines.reduce((sum, l) => sum + countOutsideQuotes(l, delim), 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = delim;
+    }
+  }
+  return bestScore > 0 ? best : ',';
+}
+
+/**
+ * Parse RFC-4180 style CSV/TSV with quoted fields and auto-detected delimiter (`,` / `;` / `\t`).
+ */
+export function parseCsvRows(raw: string, forcedDelimiter?: string): string[][] {
+  const clean = raw.replace(/^\uFEFF/, '');
+  if (!clean.trim()) return [];
+  const delim = forcedDelimiter || detectDelimiter(clean);
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    if (ch === '"') {
+      if (inQuotes && clean[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+
+    if (!inQuotes && ch === delim) {
+      row.push(cell.trim());
+      cell = '';
+      continue;
+    }
+
+    if (!inQuotes && (ch === '\r' || ch === '\n')) {
+      if (ch === '\r' && clean[i + 1] === '\n') {
+        i += 1;
+      }
+      row.push(cell.trim());
+      if (row.some((c) => c.length > 0)) {
+        rows.push(row);
+      }
+      row = [];
+      cell = '';
+      continue;
+    }
+
+    cell += ch;
+  }
+
+  row.push(cell.trim());
+  if (row.some((c) => c.length > 0)) {
+    rows.push(row);
+  }
+  return rows;
+}
+
+function buildSheetTabFromMatrix(name: string, matrix: unknown[][]): SheetViewerTab {
+  const normalizedRows = matrix
+    .map((r) =>
+      (Array.isArray(r) ? r : []).map((cell) =>
+        cell === null || cell === undefined ? '' : String(cell).trim(),
+      ),
+    )
+    .filter((r) => r.some((c) => c.length > 0));
+
+  if (normalizedRows.length === 0) {
+    return {
+      name,
+      headers: [],
+      rows: [],
+      totalRows: 0,
+      truncated: false,
+    };
+  }
+
+  const maxCols = Math.max(1, ...normalizedRows.map((r) => r.length));
+  const padRow = (r: string[]) => {
+    const copy = r.slice(0, maxCols);
+    while (copy.length < maxCols) copy.push('');
+    return copy;
+  };
+
+  if (normalizedRows.length === 1) {
+    const singleRow = padRow(normalizedRows[0]);
+    const headers = singleRow.map((_, idx) => `Kolom ${idx + 1}`);
+    return {
+      name,
+      headers,
+      rows: [singleRow],
+      totalRows: 1,
+      truncated: false,
+    };
+  }
+
+  const rawHeaders = padRow(normalizedRows[0]);
+  const headers = rawHeaders.map((h, idx) => h || `Kolom ${idx + 1}`);
+  const bodyRows = normalizedRows.slice(1).map(padRow);
+  const totalRows = bodyRows.length;
+  const truncated = totalRows > MAX_SHEET_ROWS;
+
+  return {
+    name,
+    headers,
+    rows: truncated ? bodyRows.slice(0, MAX_SHEET_ROWS) : bodyRows,
+    totalRows,
+    truncated,
+  };
+}
+
+function splitTextIntoSections(rawText: string): {
+  sections: DocViewerSection[];
+  fullText: string;
+  truncated: boolean;
+} {
+  const normalized = rawText
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  const truncated = normalized.length > MAX_DOC_TEXT_CHARS;
+  const fullText = truncated ? `${normalized.slice(0, MAX_DOC_TEXT_CHARS)}\n\n... [Terpotong]` : normalized;
+
+  const blocks = fullText
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  const sections: DocViewerSection[] = [];
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i];
+    const lines = block.split('\n');
+    const first = lines[0]?.trim() || '';
+    const headingMatch = first.match(/^#{1,4}\s+(.+)$/);
+
+    if (headingMatch && lines.length > 1) {
+      sections.push({
+        id: `sec-${sections.length + 1}`,
+        heading: headingMatch[1].trim(),
+        text: lines.slice(1).join('\n').trim(),
+      });
+    } else if (headingMatch && i + 1 < blocks.length && !/^#{1,4}\s+/.test(blocks[i + 1].trim())) {
+      sections.push({
+        id: `sec-${sections.length + 1}`,
+        heading: headingMatch[1].trim(),
+        text: blocks[i + 1],
+      });
+      i += 1;
+    } else if (headingMatch) {
+      sections.push({
+        id: `sec-${sections.length + 1}`,
+        heading: headingMatch[1].trim(),
+        text: headingMatch[1].trim(),
+      });
+    } else {
+      sections.push({
+        id: `sec-${sections.length + 1}`,
+        text: block,
+      });
+    }
+  }
+
+  if (sections.length === 0 && fullText) {
+    sections.push({ id: 'sec-1', text: fullText });
+  }
+
+  return { sections, fullText, truncated };
+}
+
+function stripHtmlToText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<\/(p|div|h1|h2|h3|h4|h5|h6|li|tr|blockquote)>/gi, '\n\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
+export async function parseFileForViewer(input: {
+  buffer: Buffer;
+  fileName: string;
+  mimeType?: string;
+  source: 'local' | 'drive' | 'upload';
+  pathOrId?: string;
+}): Promise<FileViewerPayload> {
+  if (input.buffer.byteLength > MAX_VIEWER_FILE_BYTES) {
+    throw new Error('Ukuran file melebihi batas preview viewer (15 MB).');
+  }
+
+  const mimeType = (input.mimeType || 'application/octet-stream').toLowerCase();
+  const ext = input.fileName.toLowerCase();
+  const kind = classifyViewerKind(mimeType, input.fileName);
+
+  if (kind === 'sheet') {
+    if (ext.endsWith('.csv') || ext.endsWith('.tsv') || mimeType === 'text/csv' || mimeType === 'text/tab-separated-values') {
+      const forcedDelim = ext.endsWith('.tsv') || mimeType === 'text/tab-separated-values' ? '\t' : undefined;
+      const matrix = parseCsvRows(input.buffer.toString('utf8'), forcedDelim);
+      const sheetName = input.fileName.replace(/\.(csv|tsv)$/i, '') || 'Sheet1';
+      return {
+        kind: 'sheet',
+        source: input.source,
+        pathOrId: input.pathOrId,
+        name: input.fileName,
+        mimeType,
+        sheets: [buildSheetTabFromMatrix(sheetName, matrix)],
+      };
+    }
+
+    const workbook = XLSX.read(input.buffer, { type: 'buffer' });
+    const sheets: SheetViewerTab[] = workbook.SheetNames.map((sheetName) => {
+      const ws = workbook.Sheets[sheetName];
+      const matrix = ws
+        ? (XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }) as unknown[][])
+        : [];
+      return buildSheetTabFromMatrix(sheetName, matrix);
+    });
+    return {
+      kind: 'sheet',
+      source: input.source,
+      pathOrId: input.pathOrId,
+      name: input.fileName,
+      mimeType,
+      sheets: sheets.length > 0 ? sheets : [{ name: 'Sheet1', headers: [], rows: [], totalRows: 0, truncated: false }],
+    };
+  }
+
+  // Doc Viewer
+  let extractedText = '';
+  if (ext.endsWith('.pdf') || mimeType === 'application/pdf') {
+    try {
+      const parsedPdf = await extractText(new Uint8Array(input.buffer));
+      extractedText = Array.isArray(parsedPdf.text)
+        ? parsedPdf.text.filter(Boolean).join('\n\n')
+        : String(parsedPdf.text || '');
+    } catch {
+      extractedText = '';
+    }
+  } else if (
+    ext.endsWith('.docx') ||
+    mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    const parsedDocx = await mammoth.extractRawText({ buffer: input.buffer });
+    extractedText = parsedDocx.value || '';
+  } else if (ext.endsWith('.html') || ext.endsWith('.htm') || mimeType === 'text/html') {
+    extractedText = stripHtmlToText(input.buffer.toString('utf8'));
+  } else if (ext.endsWith('.json') || mimeType === 'application/json') {
+    const rawJson = input.buffer.toString('utf8');
+    try {
+      extractedText = JSON.stringify(JSON.parse(rawJson), null, 2);
+    } catch {
+      extractedText = rawJson;
+    }
+  } else if (kind === 'doc') {
+    extractedText = input.buffer.toString('utf8');
+  } else {
+    throw new Error(
+      `Format file "${input.fileName}" belum didukung di Doc/Sheet Viewer (dukung PDF, DOCX, TXT, MD, HTML, JSON, XLSX, XLS, CSV, TSV, Google Docs/Sheets).`,
+    );
+  }
+
+  const { sections, fullText, truncated } = splitTextIntoSections(extractedText);
+  return {
+    kind: 'doc',
+    source: input.source,
+    pathOrId: input.pathOrId,
+    name: input.fileName,
+    mimeType,
+    sections,
+    fullText,
+    truncated,
+  };
+}

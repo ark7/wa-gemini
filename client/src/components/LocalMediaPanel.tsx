@@ -3,16 +3,19 @@ import {
   ArrowLeft,
   Check,
   Clock,
+  Eye,
   File,
   FileText,
   Film,
   Folder,
   FolderOpen,
+  GripVertical,
   HardDrive,
   Home,
   Image as ImageIcon,
   Laptop,
   Loader2,
+  Music,
   Pin,
   RefreshCw,
   Search,
@@ -21,6 +24,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { detectViewerTab, setDragPayload } from '../lib/dnd';
+import type { ViewerOpenRequest } from './FileViewerStack';
 import type {
   Conversation,
   LocalBrowseResult,
@@ -31,6 +36,7 @@ import type {
 interface LocalMediaPanelProps {
   selectedJid?: string | null;
   onMediaSent?: (conversation: Conversation) => void;
+  onOpenInViewer?: (req: ViewerOpenRequest) => void;
 }
 
 type FilterOption = 'all' | MediaType;
@@ -39,6 +45,7 @@ const FILTER_OPTIONS: Array<{ id: FilterOption; label: string }> = [
   { id: 'all', label: 'Semua' },
   { id: 'image', label: 'Gambar' },
   { id: 'video', label: 'Video' },
+  { id: 'audio', label: 'Audio' },
   { id: 'pdf', label: 'PDF' },
   { id: 'document', label: 'Dokumen' },
 ];
@@ -55,6 +62,7 @@ function classifyUploadFile(file: globalThis.File): MediaType {
   const ext = file.name.toLowerCase();
   if (mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg)$/.test(ext)) return 'image';
   if (mime.startsWith('video/') || /\.(mp4|mov|webm|mkv|avi|3gp)$/.test(ext)) return 'video';
+  if (mime.startsWith('audio/') || /\.(mp3|ogg|opus|m4a|wav|aac|oga)$/.test(ext)) return 'audio';
   if (mime === 'application/pdf' || ext.endsWith('.pdf')) return 'pdf';
   return 'document';
 }
@@ -73,6 +81,12 @@ function MediaTypeBadge({ type }: { type?: MediaType }) {
           <Film className="h-2.5 w-2.5" /> Video
         </span>
       );
+    case 'audio':
+      return (
+        <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+          <Music className="h-2.5 w-2.5" /> Audio
+        </span>
+      );
     case 'pdf':
       return (
         <span className="inline-flex items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
@@ -88,7 +102,7 @@ function MediaTypeBadge({ type }: { type?: MediaType }) {
   }
 }
 
-export function LocalMediaPanel({ selectedJid, onMediaSent }: LocalMediaPanelProps) {
+export function LocalMediaPanel({ selectedJid, onMediaSent, onOpenInViewer }: LocalMediaPanelProps) {
   const [browseData, setBrowseData] = useState<LocalBrowseResult | null>(null);
   const [currentPath, setCurrentPath] = useState<string>('');
   const [pathInput, setPathInput] = useState<string>('');
@@ -208,6 +222,15 @@ export function LocalMediaPanel({ selectedJid, onMediaSent }: LocalMediaPanelPro
     setStagedUpload({ file, mediaType, previewUrl });
     setError(null);
     setNotice(null);
+
+    if (onOpenInViewer && detectViewerTab(file.type, file.name)) {
+      onOpenInViewer({
+        source: 'upload',
+        file,
+        name: file.name,
+        mimeType: file.type,
+      });
+    }
   };
 
   const handleOpenOsPicker = async () => {
@@ -551,36 +574,60 @@ export function LocalMediaPanel({ selectedJid, onMediaSent }: LocalMediaPanelPro
             {browseData?.files.map((file) => {
               const isSelected = selectedFile?.path === file.path;
               const isImage = file.mediaType === 'image';
+              const viewerTab = detectViewerTab(file.mimeType, file.name);
               return (
-                <button
+                <div
                   key={file.path}
-                  type="button"
+                  draggable
+                  onDragStart={(e) =>
+                    setDragPayload(e.dataTransfer, {
+                      kind: 'local-file',
+                      path: file.path,
+                      name: file.name,
+                      mimeType: file.mimeType,
+                      size: file.size,
+                      mediaType: file.mediaType,
+                    })
+                  }
                   onClick={() => {
                     clearStagedUpload();
-                    setSelectedFile(isSelected ? null : file);
+                    const nextSelected = isSelected ? null : file;
+                    setSelectedFile(nextSelected);
                     setError(null);
+                    if (nextSelected && viewerTab && onOpenInViewer) {
+                      onOpenInViewer({
+                        source: 'local',
+                        pathOrId: file.path,
+                        name: file.name,
+                        mimeType: file.mimeType,
+                      });
+                    }
                   }}
-                  className={`flex w-full items-center gap-2.5 rounded-xl border p-2 text-left transition ${
+                  title="Klik untuk pilih, atau drag & drop ke Chat / Doc-Sheet Viewer"
+                  className={`flex w-full cursor-pointer items-center gap-2 rounded-xl border p-2 text-left transition ${
                     isSelected
                       ? 'border-emerald-500 bg-emerald-50/70'
                       : 'border-slate-200/70 bg-white hover:border-slate-300 hover:bg-slate-50'
                   }`}
                 >
+                  <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-slate-300 hover:text-slate-500 active:cursor-grabbing" />
                   {isImage ? (
                     <img
                       src={`/api/local-files/preview?path=${encodeURIComponent(file.path)}`}
                       alt={file.name}
                       loading="lazy"
-                      className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 object-cover"
+                      className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 object-cover"
                     />
                   ) : (
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
                       {file.mediaType === 'video' ? (
-                        <Film className="h-5 w-5 text-purple-600" />
+                        <Film className="h-4 w-4 text-purple-600" />
+                      ) : file.mediaType === 'audio' ? (
+                        <Music className="h-4 w-4 text-amber-600" />
                       ) : file.mediaType === 'pdf' ? (
-                        <FileText className="h-5 w-5 text-rose-600" />
+                        <FileText className="h-4 w-4 text-rose-600" />
                       ) : (
-                        <File className="h-5 w-5 text-sky-600" />
+                        <File className="h-4 w-4 text-sky-600" />
                       )}
                     </div>
                   )}
@@ -591,8 +638,28 @@ export function LocalMediaPanel({ selectedJid, onMediaSent }: LocalMediaPanelPro
                       <span className="text-[10px] text-slate-400">{formatBytes(file.size)}</span>
                     </div>
                   </div>
-                  {isSelected && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
-                </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {viewerTab && onOpenInViewer && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenInViewer({
+                            source: 'local',
+                            pathOrId: file.path,
+                            name: file.name,
+                            mimeType: file.mimeType,
+                          });
+                        }}
+                        title={`Buka di ${viewerTab === 'sheet' ? 'Sheet Viewer' : 'Doc Viewer'}`}
+                        className="rounded-md border border-indigo-200 bg-indigo-50 p-1 text-indigo-700 hover:bg-indigo-100"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {isSelected && <Check className="h-4 w-4 text-emerald-600" />}
+                  </div>
+                </div>
               );
             })}
 
@@ -669,18 +736,51 @@ export function LocalMediaPanel({ selectedJid, onMediaSent }: LocalMediaPanelPro
             className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-500 focus:outline-none"
           />
 
-          <button
-            type="submit"
-            disabled={sending || fileTooBig}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-          >
-            {sending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Send className="h-3.5 w-3.5" />
-            )}
-            Kirim ke Pelanggan
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onOpenInViewer &&
+              detectViewerTab(
+                stagedUpload?.file.type || selectedFile?.mimeType,
+                activeName,
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (stagedUpload) {
+                      onOpenInViewer({
+                        source: 'upload',
+                        file: stagedUpload.file,
+                        name: stagedUpload.file.name,
+                        mimeType: stagedUpload.file.type,
+                      });
+                    } else if (selectedFile) {
+                      onOpenInViewer({
+                        source: 'local',
+                        pathOrId: selectedFile.path,
+                        name: selectedFile.name,
+                        mimeType: selectedFile.mimeType,
+                      });
+                    }
+                  }}
+                  className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                  title="Lihat / salin isi file di Doc/Sheet Viewer"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  Viewer
+                </button>
+              )}
+            <button
+              type="submit"
+              disabled={sending || fileTooBig}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {sending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              Kirim ke Pelanggan
+            </button>
+          </div>
         </form>
       )}
     </div>

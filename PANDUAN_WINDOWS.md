@@ -35,8 +35,11 @@ Cocok untuk seluruh PC/laptop tim Customer Service (Windows 10/11 64-bit, **tanp
 
 ---
 
-## Ringkasan Fitur & Panduan Interaktif (v1.3.2)
+## Ringkasan Fitur & Panduan Interaktif (v1.3.3)
 
+- **Drag & Drop Multi-Media & Auto-Preview `Doc Viewer` / `Sheet Viewer` (2 Tab)**: seret satu atau banyak file format apapun (gambar, GIF, video `.mp4/.mov/.webm/.mkv`, audio, PDF, DOCX, XLSX, ODS, ZIP) dari Sidebar Lokal, Google Drive, atau File Explorer langsung ke dialog chat; klik file dokumen/spreadsheet untuk langsung melihat & menyalin isinya di stack `Doc Viewer` & `Sheet Viewer` (termasuk toggle **Preview PDF** visual).
+- **Pemutar Video Lengkap, Media Chat Normal & Emoji/Meme Picker**: gambar/stiker, video (inline + tombol **Perbesar** Video Lightbox), audio/voice note, dan dokumen tampil utuh di dialog chat; tombol **`😊`** di samping `📎` menyediakan **Emoji / Icon** (insert ke kursor) serta **Meme & Stiker** (bawaan CS + unggah meme kustom).
+- **Sync Nama List User vs Dialog Anonim**: klik **Sync Nama** untuk menarik nama kontak WhatsApp ke daftar user kiri, sementara gelembung percakapan di tengah tetap anonim dengan label **Customer** dan **Customer Service**.
 - **Panduan Interaktif di Tiap Menu & Fitur**: klik tombol **Panduan** di header menu atau di sudut panel fitur (Inbox, Leads, Knowledge RAG, Kontak, Tautkan WhatsApp, Pengaturan AI, Persona, Dashboard) untuk langsung membuka contoh kasus nyata, atau gunakan kotak pencarian di dalam panel Panduan.
 - **Inbox Terstruktur CS**: tab utama dipisah antara **Belum Direspon** (urut SLA tunggu terlama) dan **Sudah Direspon**, lengkap dengan filter **multi-label + Tanpa Label**, pencarian **nama / nomor `08...` / label**, dan pengurutan prioritas.
 - **Nama Customer & Format `+62` Indonesia**: nomor WhatsApp dinormalisasi otomatis ke format `+62`, terhubung dengan peta `@lid`, dan tersedia tombol **Sync / Sync Nama dari WA**.

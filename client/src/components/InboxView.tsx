@@ -7,6 +7,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Columns2,
+  Download,
+  ExternalLink,
+  Eye,
   File,
   FileText,
   Film,
@@ -14,7 +18,9 @@ import {
   HardDrive,
   Laptop,
   Loader2,
+  Maximize2,
   MessageSquare,
+  Music,
   Paperclip,
   RefreshCw,
   Search,
@@ -26,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { detectViewerTab, readDragPayload } from '../lib/dnd';
 import {
   formatConversationDisplayName,
   formatIndonesianPhone,
@@ -44,11 +51,17 @@ import type {
   Persona,
   RagSourceRef,
   SavedContact,
+  SheetViewerData,
   Tag,
   WhatsAppStatus,
 } from '../types';
-import { DirectiveComposer } from './DirectiveComposer';
+import { DirectiveComposer, type PendingAttachmentItem } from './DirectiveComposer';
 import { DriveMediaPanel } from './DriveMediaPanel';
+import {
+  FileViewerStack,
+  type DocViewerEntry,
+  type ViewerOpenRequest,
+} from './FileViewerStack';
 import { GuideHelpButton } from './GuideHelpButton';
 import { LeadInspector } from './LeadInspector';
 import { LocalMediaPanel } from './LocalMediaPanel';
@@ -138,6 +151,38 @@ export function InboxView({
   };
   const [savedContact, setSavedContact] = useState<SavedContact | null>(null);
   const [syncingWaNames, setSyncingWaNames] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachmentItem[]>([]);
+  const [chatDragOver, setChatDragOver] = useState(false);
+  const [insertTextSignal, setInsertTextSignal] = useState<{
+    text: string;
+    target: 'reply' | 'directive';
+    nonce: number;
+  } | null>(null);
+  const [lightboxMedia, setLightboxMedia] = useState<{
+    url: string;
+    name: string;
+    kind: 'image' | 'video';
+  } | null>(null);
+  const [brokenVideoIds, setBrokenVideoIds] = useState<Record<string, boolean>>({});
+
+  // Stacked Doc/Sheet Viewer & Resizable Right Workspace State (atomic items + activeIndex)
+  const [wideRightPane, setWideRightPane] = useState(false);
+  const [topPaneHeightPct, setTopPaneHeightPct] = useState(46);
+  const rightPaneRef = useRef<HTMLDivElement | null>(null);
+  const [viewerTab, setViewerTab] = useState<'doc' | 'sheet'>('doc');
+  const [viewerCollapsed, setViewerCollapsed] = useState(false);
+  const [viewerExpanded, setViewerExpanded] = useState(false);
+  const [docViewer, setDocViewer] = useState<{ items: DocViewerEntry[]; activeIndex: number }>({
+    items: [],
+    activeIndex: 0,
+  });
+  const [sheetViewer, setSheetViewer] = useState<{ items: SheetViewerData[]; activeIndex: number }>({
+    items: [],
+    activeIndex: 0,
+  });
+  const [viewerLoading, setViewerLoading] = useState(false);
+  const [viewerError, setViewerError] = useState<string | null>(null);
   const [showContactModal, setShowContactModal] = useState(false);
   const [contactFullName, setContactFullName] = useState('');
   const [contactCompany, setContactCompany] = useState('');
@@ -254,17 +299,212 @@ export function InboxView({
 
   const handleSyncWaNames = async () => {
     setSyncingWaNames(true);
+    setSyncNotice(null);
     try {
-      await api.syncWhatsappContacts();
+      const res = await api.syncWhatsappContacts();
+      setSyncNotice(res.message);
       await loadList();
       if (activeConv) {
         await loadDetail(activeConv.jid);
       }
-    } catch {
-      // ignore manual refresh error
+    } catch (err) {
+      setSyncNotice(err instanceof Error ? err.message : 'Gagal sinkronisasi nama user');
     } finally {
       setSyncingWaNames(false);
     }
+  };
+
+  const revokeAttachmentPreview = (item: PendingAttachmentItem) => {
+    if (item.kind === 'upload-file' && item.previewUrl?.startsWith('blob:')) {
+      URL.revokeObjectURL(item.previewUrl);
+    }
+  };
+
+  const makeUploadAttachment = (file: File): PendingAttachmentItem => {
+    const mimeType = file.type || 'application/octet-stream';
+    const needsPreview =
+      mimeType.startsWith('image/') ||
+      mimeType.startsWith('video/') ||
+      /\.(png|jpe?g|webp|gif|bmp|svg|mp4|m4v|mov|webm|ogv|mkv|avi|3gp)$/i.test(file.name);
+    return {
+      id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      kind: 'upload-file',
+      file,
+      name: file.name,
+      mimeType,
+      size: file.size,
+      previewUrl: needsPreview ? URL.createObjectURL(file) : undefined,
+    };
+  };
+
+  const handleAddPendingAttachments = (items: PendingAttachmentItem[]) => {
+    if (items.length === 0) return;
+    setPendingAttachments((prev) => {
+      const next = prev.slice();
+      for (const item of items) {
+        if (
+          item.kind === 'local-file' &&
+          next.some((x) => x.kind === 'local-file' && x.path === item.path)
+        ) {
+          continue;
+        }
+        if (
+          item.kind === 'drive-file' &&
+          next.some((x) => x.kind === 'drive-file' && x.fileId === item.fileId)
+        ) {
+          continue;
+        }
+        next.push(item);
+      }
+      return next;
+    });
+  };
+
+  const handleRemovePendingAttachment = (id: string) => {
+    setPendingAttachments((prev) => {
+      const target = prev.find((x) => x.id === id);
+      if (target) revokeAttachmentPreview(target);
+      return prev.filter((x) => x.id !== id);
+    });
+  };
+
+  const handleClearPendingAttachments = () => {
+    setPendingAttachments((prev) => {
+      for (const item of prev) revokeAttachmentPreview(item);
+      return [];
+    });
+  };
+
+  const openInFileViewer = async (req: ViewerOpenRequest) => {
+    const inferredTab = detectViewerTab(req.mimeType, req.name);
+    if (inferredTab) setViewerTab(inferredTab);
+    setViewerCollapsed(false);
+    setTopPaneHeightPct((h) => (h > 42 ? 40 : h));
+    setViewerLoading(true);
+    setViewerError(null);
+    try {
+      const payload =
+        req.source === 'local' && req.pathOrId
+          ? await api.readLocalFileContent(req.pathOrId)
+          : req.source === 'drive' && req.pathOrId
+            ? await api.readDriveFileContent(req.pathOrId)
+            : req.source === 'upload' && req.file
+              ? await api.parseUploadedFileContent(req.file)
+              : null;
+      if (!payload) {
+        throw new Error('Sumber file untuk Viewer tidak valid.');
+      }
+
+      if (payload.kind === 'doc') {
+        const isPdf =
+          payload.mimeType.toLowerCase().includes('pdf') ||
+          payload.name.toLowerCase().endsWith('.pdf');
+        const previewUrl = isPdf
+          ? req.source === 'local' && req.pathOrId
+            ? `/api/local-files/media?path=${encodeURIComponent(req.pathOrId)}`
+            : req.source === 'drive' && req.pathOrId
+              ? `/api/gdrive/files/${encodeURIComponent(req.pathOrId)}/media`
+              : req.source === 'upload' && req.file
+                ? URL.createObjectURL(req.file)
+                : undefined
+          : undefined;
+        const docEntry: DocViewerEntry = { ...payload, previewUrl };
+
+        setDocViewer((prev) => {
+          const existingIdx = prev.items.findIndex(
+            (d) => d.name === docEntry.name && d.pathOrId === docEntry.pathOrId,
+          );
+          if (existingIdx >= 0) {
+            const prevUrl = prev.items[existingIdx].previewUrl;
+            if (prevUrl?.startsWith('blob:') && prevUrl !== docEntry.previewUrl) {
+              URL.revokeObjectURL(prevUrl);
+            }
+            const copy = prev.items.slice();
+            copy[existingIdx] = docEntry;
+            return { items: copy, activeIndex: existingIdx };
+          }
+          const nextItems = [...prev.items, docEntry];
+          return { items: nextItems, activeIndex: nextItems.length - 1 };
+        });
+        setViewerTab('doc');
+      } else {
+        setSheetViewer((prev) => {
+          const existingIdx = prev.items.findIndex(
+            (s) => s.name === payload.name && s.pathOrId === payload.pathOrId,
+          );
+          if (existingIdx >= 0) {
+            const copy = prev.items.slice();
+            copy[existingIdx] = payload;
+            return { items: copy, activeIndex: existingIdx };
+          }
+          const nextItems = [...prev.items, payload];
+          return { items: nextItems, activeIndex: nextItems.length - 1 };
+        });
+        setViewerTab('sheet');
+      }
+    } catch (err) {
+      setViewerError(err instanceof Error ? err.message : 'Gagal membuka file ke Viewer');
+    } finally {
+      setViewerLoading(false);
+    }
+  };
+
+  const handleInsertTextToComposer = (text: string, target: 'reply' | 'directive' = 'reply') => {
+    setInsertTextSignal((prev) => ({
+      text,
+      target,
+      nonce: (prev?.nonce || 0) + 1,
+    }));
+  };
+
+  const handleSendPendingAttachments = async (items: PendingAttachmentItem[], caption: string) => {
+    if (!activeConv || items.length === 0) return;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const itemCaption = i === 0 && caption ? caption : undefined;
+      if (item.kind === 'local-file') {
+        await api.sendLocalMedia(activeConv.jid, {
+          filePath: item.path,
+          caption: itemCaption,
+        });
+      } else if (item.kind === 'drive-file') {
+        await api.sendDriveMedia(activeConv.jid, {
+          fileId: item.fileId,
+          caption: itemCaption,
+        });
+      } else {
+        await api.sendUploadMedia(activeConv.jid, item.file, itemCaption);
+      }
+    }
+    await Promise.all([loadDetail(activeConv.jid), loadList()]);
+  };
+
+  const handleExtractPendingText = async (item: PendingAttachmentItem) => {
+    await openInFileViewer({
+      source: item.kind === 'local-file' ? 'local' : item.kind === 'drive-file' ? 'drive' : 'upload',
+      pathOrId: item.kind === 'local-file' ? item.path : item.kind === 'drive-file' ? item.fileId : undefined,
+      file: item.kind === 'upload-file' ? item.file : undefined,
+      name: item.name,
+      mimeType: item.mimeType,
+    });
+  };
+
+  const handleStartSplitDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const container = rightPaneRef.current;
+    if (!container) return;
+    const onMove = (ev: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const rel = ((ev.clientY - rect.top) / rect.height) * 100;
+      setTopPaneHeightPct(Math.max(22, Math.min(72, Math.round(rel))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   const handleSaveQuickContact = async (e: FormEvent) => {
@@ -406,13 +646,37 @@ export function InboxView({
             <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
               Antrean Chat CS
             </span>
-            <GuideHelpButton
-              tab="inbox"
-              topicId="inbox-queue-filter"
-              compact
-              label="Panduan Tab & Filter"
-            />
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleSyncWaNames()}
+                disabled={syncingWaNames}
+                title="Sinkronkan nama kontak & akun WhatsApp agar CS tahu berdiskusi dengan siapa"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${syncingWaNames ? 'animate-spin' : ''}`} />
+                Sync Nama
+              </button>
+              <GuideHelpButton
+                tab="inbox"
+                topicId="inbox-queue-filter"
+                compact
+                label="Panduan"
+              />
+            </div>
           </div>
+          {syncNotice && (
+            <div className="flex items-center justify-between gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-medium text-emerald-800">
+              <span className="truncate">{syncNotice}</span>
+              <button
+                type="button"
+                onClick={() => setSyncNotice(null)}
+                className="shrink-0 text-emerald-600 hover:text-emerald-900"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
           {/* Primary Response Tabs: Belum Direspon vs Sudah Direspon */}
           <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 text-xs font-semibold">
             <button
@@ -577,18 +841,6 @@ export function InboxView({
               <option value="closed_won">Won</option>
               <option value="closed_lost">Lost</option>
             </select>
-            {waStatus?.status === 'connected' && (
-              <button
-                type="button"
-                onClick={() => void handleSyncWaNames()}
-                disabled={syncingWaNames}
-                title="Sinkronkan ulang nama kontak & profil user dari WhatsApp"
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3 w-3 ${syncingWaNames ? 'animate-spin' : ''}`} />
-                Sync
-              </button>
-            )}
           </div>
 
           {/* Quick Multi-Label Filter Chips */}
@@ -892,7 +1144,63 @@ export function InboxView({
         </div>
       ) : (
         <>
-          <div className="flex min-w-0 flex-1 flex-col bg-slate-50">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setChatDragOver(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setChatDragOver(false);
+              }
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setChatDragOver(false);
+              const osFiles = Array.from(e.dataTransfer.files || []);
+              if (osFiles.length > 0) {
+                handleAddPendingAttachments(osFiles.map(makeUploadAttachment));
+                return;
+              }
+              const payload = readDragPayload(e.dataTransfer);
+              if (!payload) return;
+              if (payload.kind === 'text-snippet') {
+                handleInsertTextToComposer(payload.text, 'reply');
+              } else if (payload.kind === 'local-file') {
+                handleAddPendingAttachments([
+                  {
+                    id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                    kind: 'local-file',
+                    path: payload.path,
+                    name: payload.name,
+                    mimeType: payload.mimeType,
+                    size: payload.size,
+                    mediaType: payload.mediaType,
+                  },
+                ]);
+              } else if (payload.kind === 'drive-file') {
+                handleAddPendingAttachments([
+                  {
+                    id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                    kind: 'drive-file',
+                    fileId: payload.fileId,
+                    name: payload.name,
+                    mimeType: payload.mimeType,
+                    size: payload.size,
+                    mediaType: payload.mediaType,
+                  },
+                ]);
+              }
+            }}
+            className={`relative flex min-w-0 flex-1 flex-col bg-slate-50 ${
+              chatDragOver ? 'ring-2 ring-emerald-500 ring-inset' : ''
+            }`}
+          >
+            {chatDragOver && (
+              <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed border-emerald-500 bg-emerald-50/90 text-sm font-bold text-emerald-800 shadow-sm">
+                Lepaskan gambar, video, audio, dokumen, atau teks (bisa banyak file) di sini
+              </div>
+            )}
             {/* Chat Header */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3">
               <div>
@@ -1012,6 +1320,30 @@ export function InboxView({
               )}
               {messages.map((msg) => {
                 const isCustomer = msg.sender === 'customer';
+                const mediaSrc = msg.media_drive_id
+                  ? `/api/gdrive/files/${encodeURIComponent(msg.media_drive_id)}/media`
+                  : msg.media_local_path
+                    ? `/api/local-files/media?path=${encodeURIComponent(msg.media_local_path)}`
+                    : null;
+                const mediaDownloadUrl = msg.media_drive_id
+                  ? `/api/gdrive/files/${encodeURIComponent(msg.media_drive_id)}/media?download=1`
+                  : msg.media_local_path
+                    ? `/api/local-files/media?path=${encodeURIComponent(msg.media_local_path)}&download=1`
+                    : null;
+                const isSticker =
+                  msg.media_type === 'image' &&
+                  (msg.media_mime?.includes('webp') || msg.content === '[Stiker]');
+                const viewableTab =
+                  msg.media_type && (msg.media_local_path || msg.media_drive_id)
+                    ? detectViewerTab(msg.media_mime, msg.media_name || msg.content)
+                    : null;
+                const csModeHint =
+                  msg.sender === 'ai'
+                    ? 'Dikirim otomatis oleh AI'
+                    : msg.sender === 'ai_assisted'
+                      ? 'Disusun dengan Mixing AI Customer Service'
+                      : 'Dikirim langsung oleh Customer Service';
+
                 return (
                   <div
                     key={msg.id}
@@ -1028,7 +1360,10 @@ export function InboxView({
                               : 'bg-slate-800 text-white'
                       }`}
                     >
-                      <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold opacity-80">
+                      <div
+                        className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold opacity-80"
+                        title={isCustomer ? 'Customer' : csModeHint}
+                      >
                         {isCustomer ? (
                           <>
                             <User className="h-3 w-3" />
@@ -1037,50 +1372,207 @@ export function InboxView({
                         ) : msg.sender === 'ai' ? (
                           <>
                             <Bot className="h-3 w-3" />
-                            <span>Auto AI {msg.persona_name ? `(${msg.persona_name})` : ''}</span>
+                            <span>Customer Service</span>
                           </>
                         ) : msg.sender === 'ai_assisted' ? (
                           <>
                             <Sparkles className="h-3 w-3" />
-                            <span>
-                              AI + Arahan Supervisor{' '}
-                              {msg.persona_name ? `(${msg.persona_name})` : ''}
-                            </span>
+                            <span>Customer Service</span>
                           </>
                         ) : (
                           <>
                             <User className="h-3 w-3" />
-                            <span>Supervisor Manual</span>
+                            <span>Customer Service</span>
                           </>
                         )}
                       </div>
 
                       {msg.media_type && (
-                        <div className="mb-1.5 overflow-hidden rounded-xl border border-black/10 bg-black/15">
-                          {msg.media_type === 'image' && (msg.media_drive_id || msg.media_local_path) ? (
-                            <img
-                              src={
-                                msg.media_drive_id
-                                  ? `/api/gdrive/files/${encodeURIComponent(msg.media_drive_id)}/preview`
-                                  : `/api/local-files/preview?path=${encodeURIComponent(msg.media_local_path!)}`
-                              }
-                              alt={msg.media_name || 'Lampiran Gambar'}
-                              loading="lazy"
-                              className="max-h-52 w-full bg-slate-900/20 object-cover"
-                            />
-                          ) : null}
-                          <div className="flex items-center gap-2 px-2.5 py-1.5 text-xs">
-                            {msg.media_type === 'video' ? (
-                              <Film className="h-4 w-4 shrink-0" />
-                            ) : msg.media_type === 'pdf' ? (
-                              <FileText className="h-4 w-4 shrink-0" />
-                            ) : (
-                              <File className="h-4 w-4 shrink-0" />
-                            )}
-                            <span className="truncate font-medium">
-                              {msg.media_name || msg.media_type}
-                            </span>
-                          </div>
+                        <div
+                          className={`mb-1.5 overflow-hidden rounded-xl border ${
+                            isCustomer
+                              ? 'border-slate-200 bg-slate-50 text-slate-800'
+                              : 'border-white/15 bg-black/20 text-white'
+                          }`}
+                        >
+                          {msg.media_type === 'image' && mediaSrc ? (
+                            <div className="relative">
+                              <img
+                                src={mediaSrc}
+                                alt={msg.media_name || 'Lampiran Gambar'}
+                                loading="lazy"
+                                onClick={() =>
+                                  setLightboxMedia({
+                                    url: mediaSrc,
+                                    name: msg.media_name || (isSticker ? 'Stiker.webp' : 'Gambar'),
+                                    kind: 'image',
+                                  })
+                                }
+                                title="Klik untuk perbesar gambar"
+                                className={`cursor-zoom-in ${
+                                  isSticker
+                                    ? 'max-h-36 w-auto p-2 object-contain'
+                                    : 'max-h-60 w-full bg-slate-900/10 object-cover'
+                                }`}
+                              />
+                              {mediaDownloadUrl && (
+                                <a
+                                  href={mediaDownloadUrl}
+                                  onClick={(e) => e.stopPropagation()}
+                                  title="Unduh gambar"
+                                  className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg bg-slate-900/75 px-2 py-1 text-[10px] font-semibold text-white hover:bg-slate-900"
+                                >
+                                  <Download className="h-3 w-3" />
+                                  Unduh
+                                </a>
+                              )}
+                            </div>
+                          ) : msg.media_type === 'video' && mediaSrc ? (
+                            <div className="space-y-1 p-1.5">
+                              {brokenVideoIds[msg.id] ? (
+                                <div className="rounded-lg border border-amber-300/40 bg-slate-900/80 px-3 py-3 text-center text-[11px] text-amber-100">
+                                  <Film className="mx-auto mb-1 h-5 w-5 text-amber-300" />
+                                  <p className="font-semibold">Codec video tidak didukung pemutar browser</p>
+                                  <p className="mt-0.5 text-[10px] opacity-80">
+                                    File tetap tersimpan utuh &amp; dapat diunduh langsung.
+                                  </p>
+                                </div>
+                              ) : (
+                                <video
+                                  controls
+                                  playsInline
+                                  preload="metadata"
+                                  src={mediaSrc}
+                                  onError={() =>
+                                    setBrokenVideoIds((prev) => ({ ...prev, [msg.id]: true }))
+                                  }
+                                  className="max-h-64 w-full rounded-lg bg-black"
+                                />
+                              )}
+                              <div className="flex items-center justify-between gap-2 px-1 text-[11px]">
+                                <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium">
+                                  <Film className="h-3.5 w-3.5 shrink-0" />
+                                  <span className="truncate">{msg.media_name || 'Video'}</span>
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {!brokenVideoIds[msg.id] && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLightboxMedia({
+                                          url: mediaSrc,
+                                          name: msg.media_name || 'Video',
+                                          kind: 'video',
+                                        })
+                                      }
+                                      title="Putar video layar penuh"
+                                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold underline"
+                                    >
+                                      <Maximize2 className="h-3 w-3" /> Perbesar
+                                    </button>
+                                  )}
+                                  {mediaDownloadUrl && (
+                                    <a
+                                      href={mediaDownloadUrl}
+                                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold underline"
+                                    >
+                                      <Download className="h-3 w-3" /> Unduh
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          ) : msg.media_type === 'audio' && mediaSrc ? (
+                            <div className="space-y-1.5 p-2">
+                              <div className="flex items-center justify-between gap-2 text-[11px] font-medium">
+                                <span className="inline-flex items-center gap-1.5 truncate">
+                                  <Music className="h-3.5 w-3.5 shrink-0" />
+                                  <span className="truncate">
+                                    {msg.media_name || 'Pesan Suara'}
+                                  </span>
+                                </span>
+                                {mediaDownloadUrl && (
+                                  <a
+                                    href={mediaDownloadUrl}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold underline"
+                                  >
+                                    <Download className="h-3 w-3" /> Unduh
+                                  </a>
+                                )}
+                              </div>
+                              <audio controls preload="metadata" src={mediaSrc} className="h-8 w-full min-w-[220px]" />
+                            </div>
+                          ) : (
+                            <div className="space-y-1.5 px-2.5 py-2 text-xs">
+                              <div className="flex items-center gap-2">
+                                {msg.media_type === 'video' ? (
+                                  <Film className="h-4 w-4 shrink-0" />
+                                ) : msg.media_type === 'audio' ? (
+                                  <Music className="h-4 w-4 shrink-0" />
+                                ) : msg.media_type === 'pdf' ? (
+                                  <FileText className="h-4 w-4 shrink-0" />
+                                ) : (
+                                  <File className="h-4 w-4 shrink-0" />
+                                )}
+                                <span className="min-w-0 flex-1 truncate font-medium">
+                                  {msg.media_name || msg.media_type}
+                                </span>
+                              </div>
+                              {(viewableTab || mediaSrc || mediaDownloadUrl) && (
+                                <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px]">
+                                  {viewableTab && (msg.media_drive_id || msg.media_local_path) && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void openInFileViewer({
+                                          source: msg.media_drive_id ? 'drive' : 'local',
+                                          pathOrId: msg.media_drive_id || msg.media_local_path!,
+                                          name: msg.media_name || 'Dokumen',
+                                          mimeType: msg.media_mime || undefined,
+                                        })
+                                      }
+                                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${
+                                        isCustomer
+                                          ? 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200'
+                                          : 'bg-white/20 text-white hover:bg-white/30'
+                                      }`}
+                                    >
+                                      <Eye className="h-3 w-3" />
+                                      Buka di {viewableTab === 'sheet' ? 'Sheet' : 'Doc'} Viewer
+                                    </button>
+                                  )}
+                                  {mediaSrc && msg.media_type === 'pdf' && (
+                                    <a
+                                      href={mediaSrc}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${
+                                        isCustomer
+                                          ? 'bg-slate-200 text-slate-800 hover:bg-slate-300'
+                                          : 'bg-white/20 text-white hover:bg-white/30'
+                                      }`}
+                                    >
+                                      <ExternalLink className="h-3 w-3" />
+                                      Preview PDF
+                                    </a>
+                                  )}
+                                  {mediaDownloadUrl && (
+                                    <a
+                                      href={mediaDownloadUrl}
+                                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${
+                                        isCustomer
+                                          ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                          : 'bg-white/20 text-white hover:bg-white/30'
+                                      }`}
+                                    >
+                                      <Download className="h-3 w-3" />
+                                      Unduh
+                                    </a>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -1125,94 +1617,205 @@ export function InboxView({
                 setRightPanelTab((prev) => (prev === 'media' ? 'inspector' : 'media'))
               }
               attachmentOpen={rightPanelTab === 'media'}
+              pendingAttachments={pendingAttachments}
+              onAddPendingAttachments={handleAddPendingAttachments}
+              onRemovePendingAttachment={handleRemovePendingAttachment}
+              onClearPendingAttachments={handleClearPendingAttachments}
+              onSendPendingAttachments={handleSendPendingAttachments}
+              onExtractAttachmentText={handleExtractPendingText}
+              insertTextSignal={insertTextSignal}
             />
           </div>
 
-          <div className="flex w-80 shrink-0 flex-col border-l border-slate-200 bg-white">
-            <div className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-50 p-1.5 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setRightPanelTab('inspector')}
-                className={`rounded-lg py-1.5 transition ${
-                  rightPanelTab === 'inspector'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+          <div
+            ref={rightPaneRef}
+            className={`flex shrink-0 flex-col border-l border-slate-200 bg-white transition-all ${
+              wideRightPane ? 'w-[520px]' : 'w-96'
+            }`}
+          >
+            {/* Top Stack Header + Width Toggle */}
+            {!viewerExpanded && (
+              <div
+                style={!viewerCollapsed ? { height: `${topPaneHeightPct}%` } : undefined}
+                className={`flex min-h-0 flex-col ${viewerCollapsed ? 'flex-1' : 'shrink-0'}`}
               >
-                Lead & AI
-              </button>
-              <button
-                type="button"
-                onClick={() => setRightPanelTab('media')}
-                className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
-                  rightPanelTab === 'media'
-                    ? 'bg-white text-emerald-700 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Paperclip className="h-3.5 w-3.5" />
-                Lampiran
-              </button>
-            </div>
-
-            {rightPanelTab === 'inspector' ? (
-              <LeadInspector
-                embedded
-                conversation={activeConv}
-                tags={tags}
-                personas={personas}
-                waStatus={waStatus}
-                onUpdateLead={handleUpdateLead}
-                onCreateCustomTag={handleCreateAndAttachTag}
-                onUpdateMode={handleUpdateModeMeta}
-              />
-            ) : (
-              <div className="flex min-h-0 flex-1 flex-col">
-                <div className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-100/70 p-1.5 text-[11px] font-semibold">
+                <div className="flex items-center gap-1 border-b border-slate-200 bg-slate-50 p-1.5 text-xs font-semibold">
+                  <div className="grid flex-1 grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setRightPanelTab('inspector')}
+                      className={`rounded-lg py-1.5 transition ${
+                        rightPanelTab === 'inspector'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Lead &amp; AI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRightPanelTab('media')}
+                      className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+                        rightPanelTab === 'media'
+                          ? 'bg-white text-emerald-700 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Paperclip className="h-3.5 w-3.5" />
+                      Lampiran
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => handleChangeMediaSource('local')}
-                    className={`inline-flex items-center justify-center gap-1 rounded-md py-1 transition ${
-                      mediaSource === 'local'
-                        ? 'bg-white text-emerald-700 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                    onClick={() => setWideRightPane((v) => !v)}
+                    title={wideRightPane ? 'Perkecil lebar panel kanan' : 'Perlebar panel kanan (Docs / Sheets)'}
+                    className={`rounded-lg border px-2 py-1.5 text-[11px] transition ${
+                      wideRightPane
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    <Laptop className="h-3 w-3" />
-                    Perangkat Lokal
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleChangeMediaSource('drive')}
-                    className={`inline-flex items-center justify-center gap-1 rounded-md py-1 transition ${
-                      mediaSource === 'drive'
-                        ? 'bg-white text-emerald-700 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <HardDrive className="h-3 w-3" />
-                    Google Drive
+                    <Columns2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
-                {mediaSource === 'local' ? (
-                  <LocalMediaPanel
-                    selectedJid={activeConv.jid}
-                    onMediaSent={() => {
-                      void Promise.all([loadDetail(activeConv.jid), loadList()]);
-                    }}
+                {rightPanelTab === 'inspector' ? (
+                  <LeadInspector
+                    embedded
+                    conversation={activeConv}
+                    tags={tags}
+                    personas={personas}
+                    waStatus={waStatus}
+                    onUpdateLead={handleUpdateLead}
+                    onCreateCustomTag={handleCreateAndAttachTag}
+                    onUpdateMode={handleUpdateModeMeta}
                   />
                 ) : (
-                  <DriveMediaPanel
-                    selectedJid={activeConv.jid}
-                    onOpenSetup={onOpenSetup}
-                    onMediaSent={() => {
-                      void Promise.all([loadDetail(activeConv.jid), loadList()]);
-                    }}
-                  />
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-100/70 p-1.5 text-[11px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => handleChangeMediaSource('local')}
+                        className={`inline-flex items-center justify-center gap-1 rounded-md py-1 transition ${
+                          mediaSource === 'local'
+                            ? 'bg-white text-emerald-700 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Laptop className="h-3 w-3" />
+                        Perangkat Lokal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleChangeMediaSource('drive')}
+                        className={`inline-flex items-center justify-center gap-1 rounded-md py-1 transition ${
+                          mediaSource === 'drive'
+                            ? 'bg-white text-emerald-700 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <HardDrive className="h-3 w-3" />
+                        Google Drive
+                      </button>
+                    </div>
+
+                    {mediaSource === 'local' ? (
+                      <LocalMediaPanel
+                        selectedJid={activeConv.jid}
+                        onMediaSent={() => {
+                          void Promise.all([loadDetail(activeConv.jid), loadList()]);
+                        }}
+                        onOpenInViewer={(req) => void openInFileViewer(req)}
+                      />
+                    ) : (
+                      <DriveMediaPanel
+                        selectedJid={activeConv.jid}
+                        onOpenSetup={onOpenSetup}
+                        onMediaSent={() => {
+                          void Promise.all([loadDetail(activeConv.jid), loadList()]);
+                        }}
+                        onOpenInViewer={(req) => void openInFileViewer(req)}
+                      />
+                    )}
+                  </div>
                 )}
               </div>
             )}
+
+            {/* Resizable Stack Divider */}
+            {!viewerCollapsed && !viewerExpanded && (
+              <div
+                onMouseDown={handleStartSplitDrag}
+                title="Geser atas/bawah untuk atur tinggi panel Lampiran & Doc/Sheet Viewer"
+                className="flex h-2 shrink-0 cursor-row-resize items-center justify-center border-y border-slate-200 bg-slate-100 hover:bg-emerald-100"
+              >
+                <span className="h-0.5 w-10 rounded-full bg-slate-300" />
+              </div>
+            )}
+
+            {/* Bottom Stack: 2-Tab File Viewer (Doc Viewer | Sheet Viewer) */}
+            <FileViewerStack
+              activeTab={viewerTab}
+              onChangeTab={(nextTab) => setViewerTab(nextTab)}
+              collapsed={viewerCollapsed}
+              onToggleCollapse={() => {
+                setViewerCollapsed((v) => !v);
+                if (viewerExpanded) setViewerExpanded(false);
+              }}
+              expanded={viewerExpanded}
+              onToggleExpand={() => {
+                setViewerExpanded((v) => !v);
+                setViewerCollapsed(false);
+              }}
+              docHistory={docViewer.items}
+              sheetHistory={sheetViewer.items}
+              activeDocIndex={docViewer.activeIndex}
+              activeSheetIndex={sheetViewer.activeIndex}
+              onSelectDocIndex={(idx) =>
+                setDocViewer((prev) => ({
+                  ...prev,
+                  activeIndex: Math.max(0, Math.min(idx, Math.max(0, prev.items.length - 1))),
+                }))
+              }
+              onSelectSheetIndex={(idx) =>
+                setSheetViewer((prev) => ({
+                  ...prev,
+                  activeIndex: Math.max(0, Math.min(idx, Math.max(0, prev.items.length - 1))),
+                }))
+              }
+              onCloseDocIndex={(idx) => {
+                setDocViewer((prev) => {
+                  const target = prev.items[idx];
+                  if (target?.previewUrl?.startsWith('blob:')) {
+                    URL.revokeObjectURL(target.previewUrl);
+                  }
+                  const nextItems = prev.items.filter((_, i) => i !== idx);
+                  const nextActive =
+                    nextItems.length === 0
+                      ? 0
+                      : prev.activeIndex > idx
+                        ? prev.activeIndex - 1
+                        : Math.min(prev.activeIndex, nextItems.length - 1);
+                  return { items: nextItems, activeIndex: nextActive };
+                });
+              }}
+              onCloseSheetIndex={(idx) => {
+                setSheetViewer((prev) => {
+                  const nextItems = prev.items.filter((_, i) => i !== idx);
+                  const nextActive =
+                    nextItems.length === 0
+                      ? 0
+                      : prev.activeIndex > idx
+                        ? prev.activeIndex - 1
+                        : Math.min(prev.activeIndex, nextItems.length - 1);
+                  return { items: nextItems, activeIndex: nextActive };
+                });
+              }}
+              loading={viewerLoading}
+              error={viewerError}
+              onOpenRequest={openInFileViewer}
+              onInsertToChat={(txt, target) => handleInsertTextToComposer(txt, target)}
+            />
           </div>
         </>
       )}
@@ -1324,6 +1927,54 @@ export function InboxView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Image & Video Lightbox Preview Modal */}
+      {lightboxMedia && (
+        <div
+          onClick={() => setLightboxMedia(null)}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/85 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90vh] max-w-4xl flex-col overflow-hidden rounded-2xl bg-slate-900 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-4 border-b border-slate-800 px-4 py-2.5 text-xs text-white">
+              <span className="truncate font-semibold">{lightboxMedia.name}</span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={`${lightboxMedia.url}${lightboxMedia.url.includes('?') ? '&' : '?'}download=1`}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Unduh
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLightboxMedia(null)}
+                  className="rounded-lg p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            {lightboxMedia.kind === 'video' ? (
+              <video
+                controls
+                autoPlay
+                playsInline
+                src={lightboxMedia.url}
+                className="max-h-[80vh] w-full max-w-4xl bg-black p-1"
+              />
+            ) : (
+              <img
+                src={lightboxMedia.url}
+                alt={lightboxMedia.name}
+                className="max-h-[80vh] w-auto object-contain p-2"
+              />
+            )}
+          </div>
         </div>
       )}
     </div>

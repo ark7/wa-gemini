@@ -5,12 +5,18 @@ import path from 'node:path';
 import { resolveDataDir } from '../db/database.js';
 import type { AppRepository } from '../db/repositories.js';
 import type {
+  FileViewerPayload,
   LocalBrowseResult,
   LocalFileItem,
   LocalFolderItem,
   LocalQuickDir,
   MediaType,
 } from '../types.js';
+import {
+  classifyViewerKind,
+  MAX_VIEWER_FILE_BYTES,
+  parseFileForViewer,
+} from './fileViewer.js';
 import { classifyMediaType, type BrowseMediaFilter } from './gdrive.js';
 
 export class LocalFileHttpError extends Error {
@@ -31,23 +37,43 @@ const MIME_BY_EXT: Record<string, string> = {
   '.gif': 'image/gif',
   '.bmp': 'image/bmp',
   '.svg': 'image/svg+xml',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
   '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
   '.mov': 'video/quicktime',
   '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
   '.mkv': 'video/x-matroska',
   '.avi': 'video/x-msvideo',
+  '.flv': 'video/x-flv',
+  '.wmv': 'video/x-ms-wmv',
   '.3gp': 'video/3gpp',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/opus',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
   '.pdf': 'application/pdf',
   '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.xls': 'application/vnd.ms-excel',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ods': 'application/vnd.oasis.opendocument.spreadsheet',
   '.ppt': 'application/vnd.ms-powerpoint',
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   '.csv': 'text/csv',
+  '.tsv': 'text/tab-separated-values',
   '.txt': 'text/plain',
   '.md': 'text/markdown',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.json': 'application/json',
   '.zip': 'application/zip',
+  '.7z': 'application/x-7z-compressed',
   '.rar': 'application/vnd.rar',
 };
 
@@ -394,12 +420,181 @@ export class LocalFilesService {
     };
   }
 
-  saveUploadedImageCopy(fileName: string, buffer: Buffer): string {
+  resolveMediaFile(filePath: string): {
+    resolvedPath: string;
+    fileName: string;
+    mimeType: string;
+    mediaType: MediaType;
+    size: number;
+  } {
+    if (!filePath || !filePath.trim()) {
+      throw new LocalFileHttpError(400, 'Parameter path file wajib diisi.');
+    }
+    const resolved = normalizeCleanPath(filePath);
+    if (!fs.existsSync(resolved)) {
+      throw new LocalFileHttpError(404, 'File tidak ditemukan.');
+    }
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(resolved);
+    } catch {
+      throw new LocalFileHttpError(400, 'File tidak dapat diakses.');
+    }
+    if (!stat.isFile()) {
+      throw new LocalFileHttpError(400, 'Path bukan file.');
+    }
+    if (stat.size > MAX_SEND_BYTES) {
+      throw new LocalFileHttpError(413, 'Ukuran file melebihi batas 50 MB.');
+    }
+    const fileName = path.basename(resolved);
+    const mimeType = detectLocalMimeType(fileName);
+    const mediaType = classifyMediaType(mimeType, fileName);
+    return {
+      resolvedPath: resolved,
+      fileName,
+      mimeType,
+      mediaType,
+      size: stat.size,
+    };
+  }
+
+  async readFileForViewer(filePath: string): Promise<FileViewerPayload> {
+    if (!filePath || !filePath.trim()) {
+      throw new LocalFileHttpError(400, 'Parameter path file wajib diisi.');
+    }
+    const resolved = normalizeCleanPath(filePath);
+    if (!fs.existsSync(resolved)) {
+      throw new LocalFileHttpError(404, `File tidak ditemukan: ${resolved}`);
+    }
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) {
+      throw new LocalFileHttpError(400, 'Path bukan file.');
+    }
+    if (stat.size > MAX_VIEWER_FILE_BYTES) {
+      throw new LocalFileHttpError(413, 'Ukuran file melebihi batas preview viewer (15 MB).');
+    }
+
+    const fileName = path.basename(resolved);
+    const mimeType = detectLocalMimeType(fileName);
+    if (!classifyViewerKind(mimeType, fileName)) {
+      throw new LocalFileHttpError(
+        415,
+        `Format file "${fileName}" belum didukung di Doc/Sheet Viewer.`,
+      );
+    }
+    const buffer = fs.readFileSync(resolved);
+    return parseFileForViewer({
+      buffer,
+      fileName,
+      mimeType,
+      source: 'local',
+      pathOrId: resolved,
+    });
+  }
+
+  saveChatMediaCopy(fileName: string, buffer: Buffer): string {
     const sentMediaDir = path.join(resolveDataDir(), 'sent-media');
     fs.mkdirSync(sentMediaDir, { recursive: true });
-    const safeName = path.basename(fileName || 'image.png').replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const safeName = path.basename(fileName || 'attachment').replace(/[^a-zA-Z0-9._-]+/g, '_');
     const destPath = path.join(sentMediaDir, `${randomUUID()}-${safeName}`);
     fs.writeFileSync(destPath, buffer);
     return destPath;
+  }
+
+  saveUploadedImageCopy(fileName: string, buffer: Buffer): string {
+    return this.saveChatMediaCopy(fileName || 'image.png', buffer);
+  }
+
+  private getMemesDir(): string {
+    const dir = path.join(resolveDataDir(), 'memes');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  listCustomMemes(): Array<{
+    id: string;
+    name: string;
+    path: string;
+    mimeType: string;
+    size: number;
+    createdAt: number;
+  }> {
+    const dir = this.getMemesDir();
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const items: Array<{
+      id: string;
+      name: string;
+      path: string;
+      mimeType: string;
+      size: number;
+      createdAt: number;
+    }> = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name.startsWith('.')) continue;
+      const fullPath = path.join(dir, entry.name);
+      try {
+        const stat = fs.statSync(fullPath);
+        const mimeType = detectLocalMimeType(entry.name);
+        if (!mimeType.startsWith('image/')) continue;
+        const displayName = entry.name.replace(/^[0-9a-f-]{36}-/i, '');
+        items.push({
+          id: entry.name,
+          name: displayName || entry.name,
+          path: fullPath,
+          mimeType,
+          size: stat.size,
+          createdAt: stat.mtimeMs,
+        });
+      } catch {
+        // ignore unreadable meme file
+      }
+    }
+    return items.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  saveCustomMeme(fileName: string, buffer: Buffer): {
+    id: string;
+    name: string;
+    path: string;
+    mimeType: string;
+    size: number;
+    createdAt: number;
+  } {
+    if (buffer.byteLength > 10 * 1024 * 1024) {
+      throw new LocalFileHttpError(413, 'Ukuran meme/stiker maksimal 10 MB.');
+    }
+    const safeBase = path.basename(fileName || 'meme.png').replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const mimeType = detectLocalMimeType(safeBase);
+    if (!mimeType.startsWith('image/')) {
+      throw new LocalFileHttpError(415, 'Meme/stiker harus berupa file gambar (PNG, JPG, WebP, atau GIF).');
+    }
+    const dir = this.getMemesDir();
+    const id = `${randomUUID()}-${safeBase}`;
+    const destPath = path.join(dir, id);
+    fs.writeFileSync(destPath, buffer);
+    return {
+      id,
+      name: safeBase,
+      path: destPath,
+      mimeType,
+      size: buffer.byteLength,
+      createdAt: Date.now(),
+    };
+  }
+
+  deleteCustomMeme(id: string): void {
+    const safeId = path.basename(id || '');
+    if (!safeId || safeId !== id || safeId.includes('..')) {
+      throw new LocalFileHttpError(400, 'ID meme tidak valid.');
+    }
+    const target = path.join(this.getMemesDir(), safeId);
+    if (fs.existsSync(target)) {
+      fs.unlinkSync(target);
+    }
   }
 }

@@ -157,7 +157,7 @@ export function SamplePickerModal({
                               isCust ? 'text-slate-700' : 'text-emerald-700'
                             }`}
                           >
-                            {isCust ? 'CUSTOMER' : 'AGENT'}
+                            {isCust ? 'CUSTOMER' : 'CUSTOMER SERVICE'}
                           </span>
                           <p className="mt-0.5 whitespace-pre-wrap text-slate-800">{m.content}</p>
                         </div>
@@ -234,13 +234,13 @@ export function SamplePickerModal({
                   {previewTurns.map((turn, idx) => (
                     <div key={idx} className="flex items-start gap-2">
                       <span
-                        className={`mt-2 w-20 shrink-0 rounded px-1.5 py-0.5 text-center text-[10px] font-bold uppercase ${
+                        className={`mt-2 w-28 shrink-0 rounded px-1.5 py-0.5 text-center text-[10px] font-bold uppercase ${
                           turn.role === 'customer'
                             ? 'bg-slate-200 text-slate-700'
                             : 'bg-emerald-100 text-emerald-700'
                         }`}
                       >
-                        {turn.role}
+                        {turn.role === 'customer' ? 'CUSTOMER' : 'CUSTOMER SERVICE'}
                       </span>
                       <textarea
                         rows={2}

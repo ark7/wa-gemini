@@ -6,10 +6,12 @@ import type {
   ConversationPagination,
   ConversationSort,
   ConversationTab,
+  CustomMemeItem,
   DashboardSummary,
   DocumentCategory,
   DraftMessage,
   DriveBrowseResult,
+  FileViewerPayload,
   GDriveStatus,
   KbAuthConfig,
   KbAuthType,
@@ -63,7 +65,12 @@ export const api = {
   resetWhatsappSession: () =>
     request<WhatsAppStatus>('/api/whatsapp/reset-session', { method: 'POST' }),
   syncWhatsappContacts: () =>
-    request<{ ok: boolean; message: string }>('/api/whatsapp/sync-contacts', { method: 'POST' }),
+    request<{
+      ok: boolean;
+      updatedConversations?: number;
+      savedContactsCount?: number;
+      message: string;
+    }>('/api/whatsapp/sync-contacts', { method: 'POST' }),
   simulateIncoming: (body: { phone: string; name: string; text: string; immediate?: boolean }) =>
     request<{ conversation: Conversation; message: ChatMessage }>('/api/whatsapp/simulate', {
       method: 'POST',
@@ -206,6 +213,32 @@ export const api = {
     request<{ pinnedDir: string; lastDir: string }>('/api/local-files/preferences', {
       method: 'PUT',
       body: JSON.stringify(body),
+    }),
+
+  readLocalFileContent: (filePath: string) =>
+    request<FileViewerPayload>(`/api/local-files/read-content?path=${encodeURIComponent(filePath)}`),
+
+  parseUploadedFileContent: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<FileViewerPayload>('/api/local-files/parse-upload', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  listCustomMemes: () => request<{ memes: CustomMemeItem[] }>('/api/local-files/memes'),
+  uploadCustomMeme: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<{ meme: CustomMemeItem }>('/api/local-files/memes', {
+      method: 'POST',
+      body: form,
+    });
+  },
+  deleteCustomMeme: (id: string) =>
+    request<{ ok: boolean }>(`/api/local-files/memes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
 
   markAnswered: (jid: string) =>
@@ -566,6 +599,8 @@ export const api = {
     if (params?.type) qs.set('type', params.type);
     return request<DriveBrowseResult>(`/api/gdrive/browse?${qs.toString()}`);
   },
+  readDriveFileContent: (fileId: string) =>
+    request<FileViewerPayload>(`/api/gdrive/files/${encodeURIComponent(fileId)}/content`),
   getGDriveOAuthUrl: () =>
     request<{ url: string; redirectUri: string; state: string }>('/api/gdrive/oauth/url'),
   importGDriveOAuthJson: (jsonText: string) =>

@@ -47,6 +47,7 @@ export function LeadsView({ onOpenChat, waStatus, refreshSignal = 0 }: LeadsView
   const [editTagName, setEditTagName] = useState('');
   const [editTagColor, setEditTagColor] = useState('#059669');
   const [syncingWa, setSyncingWa] = useState(false);
+  const [syncingNames, setSyncingNames] = useState(false);
   const [tagNotice, setTagNotice] = useState<{
     tone: 'success' | 'info' | 'warn';
     text: string;
@@ -97,6 +98,26 @@ export function LeadsView({ onOpenChat, waStatus, refreshSignal = 0 }: LeadsView
         tone: 'warn',
         text: `${actionLabel} lokal (${waSync.error || 'menunggu koneksi WhatsApp'}).`,
       });
+    }
+  };
+
+  const handleSyncNamesWa = async () => {
+    setSyncingNames(true);
+    setTagNotice(null);
+    try {
+      const res = await api.syncWhatsappContacts();
+      setTagNotice({
+        tone: res.ok ? 'success' : 'warn',
+        text: res.message,
+      });
+      await loadData();
+    } catch (err) {
+      setTagNotice({
+        tone: 'warn',
+        text: err instanceof Error ? err.message : 'Gagal sinkronisasi nama user WhatsApp',
+      });
+    } finally {
+      setSyncingNames(false);
     }
   };
 
@@ -182,6 +203,16 @@ export function LeadsView({ onOpenChat, waStatus, refreshSignal = 0 }: LeadsView
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <GuideHelpButton tab="leads" topicId="leads-filter-export" label="Panduan Leads" />
+            <button
+              type="button"
+              disabled={syncingNames}
+              onClick={() => void handleSyncNamesWa()}
+              title="Sinkronkan nama kontak & akun WhatsApp pada list prospek"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingNames ? 'animate-spin' : ''}`} />
+              Sync Nama
+            </button>
             <a
               href="/api/leads/export.csv"
               className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"

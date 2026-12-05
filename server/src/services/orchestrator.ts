@@ -1,6 +1,10 @@
 import type { Server as SocketServer } from 'socket.io';
 import { AppRepository } from '../db/repositories.js';
 import type { AiMode, ChatMessage, Conversation, DraftMessage, MediaType, RagSourceRef, Tag } from '../types.js';
+import {
+  GOOGLE_DOC_MIME,
+  GOOGLE_SHEET_MIME,
+} from './fileViewer.js';
 import { classifyMediaType, type GoogleDriveService } from './gdrive.js';
 import type { LlmServiceInterface } from './llm.js';
 import { detectLocalMimeType, type LocalFilesService } from './localFiles.js';
@@ -54,6 +58,10 @@ export class OrchestratorService {
     name: string;
     text: string;
     waMessageId?: string | null;
+    mediaType?: MediaType | null;
+    mediaName?: string | null;
+    mediaMime?: string | null;
+    mediaLocalPath?: string | null;
     isSimulated?: boolean;
     immediate?: boolean;
   }): Promise<{ conversation: Conversation; message: ChatMessage }> {
@@ -75,6 +83,10 @@ export class OrchestratorService {
       conversation_jid: input.jid,
       sender: 'customer',
       content: input.text,
+      media_type: input.mediaType ?? null,
+      media_name: input.mediaName ?? null,
+      media_mime: input.mediaMime ?? null,
+      media_local_path: input.mediaLocalPath ?? null,
       created_at: now,
     });
 
@@ -331,6 +343,7 @@ export class OrchestratorService {
     const labelMap: Record<MediaType, string> = {
       image: 'Gambar',
       video: 'Video',
+      audio: 'Pesan Suara',
       pdf: 'PDF',
       document: 'Dokumen',
     };
@@ -381,16 +394,38 @@ export class OrchestratorService {
       throw new Error('Ukuran file melebihi batas 50 MB untuk dikirim via WhatsApp.');
     }
 
-    const buffer = await this.gdrive.downloadFile(meta.id);
+    let buffer: Buffer;
+    let fileName = meta.name || 'file';
+    let mimeType = meta.mimeType || 'application/octet-stream';
+
+    if (mimeType === GOOGLE_DOC_MIME) {
+      buffer = await this.gdrive.exportFile(meta.id, 'application/pdf');
+      mimeType = 'application/pdf';
+      if (!fileName.toLowerCase().endsWith('.pdf')) {
+        fileName = `${fileName}.pdf`;
+      }
+    } else if (mimeType === GOOGLE_SHEET_MIME) {
+      buffer = await this.gdrive.exportFile(
+        meta.id,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      if (!/\.(xlsx|xls)$/i.test(fileName)) {
+        fileName = `${fileName}.xlsx`;
+      }
+    } else {
+      buffer = await this.gdrive.downloadFile(meta.id);
+    }
+
     if (buffer.byteLength > maxBytes) {
       throw new Error('Ukuran file melebihi batas 50 MB untuk dikirim via WhatsApp.');
     }
 
-    const mediaType: MediaType = classifyMediaType(meta.mimeType, meta.name);
+    const mediaType: MediaType = classifyMediaType(mimeType, fileName);
     return this.deliverSupervisorMedia(jid, {
       buffer,
-      fileName: meta.name,
-      mimeType: meta.mimeType,
+      fileName,
+      mimeType,
       mediaType,
       caption: input.caption,
       mediaDriveId: meta.id,
@@ -430,8 +465,8 @@ export class OrchestratorService {
     const mimeType = input.mimeType?.trim() || detectLocalMimeType(input.fileName);
     const mediaType: MediaType = classifyMediaType(mimeType, input.fileName);
     let savedPreviewPath: string | null = null;
-    if (mediaType === 'image' && this.localFiles) {
-      savedPreviewPath = this.localFiles.saveUploadedImageCopy(input.fileName, input.buffer);
+    if (this.localFiles) {
+      savedPreviewPath = this.localFiles.saveChatMediaCopy(input.fileName, input.buffer);
     }
 
     return this.deliverSupervisorMedia(jid, {
@@ -444,7 +479,17 @@ export class OrchestratorService {
     });
   }
 
-  handleExternalHumanEcho(jid: string, waMessageId: string | null, text: string) {
+  handleExternalHumanEcho(
+    jid: string,
+    waMessageId: string | null,
+    text: string,
+    media?: {
+      mediaType?: MediaType | null;
+      mediaName?: string | null;
+      mediaMime?: string | null;
+      mediaLocalPath?: string | null;
+    },
+  ) {
     const conv = this.repo.getConversation(jid);
     if (!conv) return;
     const message = this.repo.insertMessage({
@@ -452,6 +497,10 @@ export class OrchestratorService {
       conversation_jid: jid,
       sender: 'supervisor',
       content: text,
+      media_type: media?.mediaType ?? null,
+      media_name: media?.mediaName ?? null,
+      media_mime: media?.mediaMime ?? null,
+      media_local_path: media?.mediaLocalPath ?? null,
     });
     const settings = this.repo.getSettings();
     if (settings.auto_pause_on_human_reply === 'true' && conv.ai_mode === 'auto') {

@@ -1,9 +1,11 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   isWABusinessPlatform,
@@ -140,10 +142,11 @@ export function extractBaileysMessageSummary(msg: {
   }
 
   if (inner.audioMessage) {
+    const isPtt = Boolean(inner.audioMessage.ptt);
     return {
-      content: '[Pesan Suara]',
-      mediaType: 'document',
-      mediaName: null,
+      content: isPtt ? '[Pesan Suara]' : '[Audio]',
+      mediaType: 'audio',
+      mediaName: isPtt ? 'Voice Note.ogg' : 'Audio.ogg',
       mediaMime: inner.audioMessage.mimetype || 'audio/ogg',
       timestamp,
     };
@@ -274,8 +277,22 @@ export interface WhatsAppMessageHandlers {
     name: string;
     text: string;
     waMessageId: string | null;
+    mediaType?: MediaType | null;
+    mediaName?: string | null;
+    mediaMime?: string | null;
+    mediaLocalPath?: string | null;
   }) => Promise<void> | void;
-  onHumanEchoMessage: (jid: string, waMessageId: string | null, text: string) => void;
+  onHumanEchoMessage: (
+    jid: string,
+    waMessageId: string | null,
+    text: string,
+    media?: {
+      mediaType?: MediaType | null;
+      mediaName?: string | null;
+      mediaMime?: string | null;
+      mediaLocalPath?: string | null;
+    },
+  ) => void;
 }
 
 export class WhatsAppService implements WhatsAppGatewayInterface {
@@ -579,22 +596,26 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
         if (!jid || jid === 'status@broadcast') continue;
         if (ignoreGroups && jid.endsWith('@g.us')) continue;
 
-        const text =
-          msg.message?.conversation ||
-          msg.message?.extendedTextMessage?.text ||
-          msg.message?.imageMessage?.caption ||
-          msg.message?.videoMessage?.caption ||
-          '';
-        if (!text.trim()) continue;
+        const summary = extractBaileysMessageSummary(msg);
+        if (!summary || !summary.content.trim()) continue;
 
         const waMessageId = msg.key.id || null;
+        let mediaLocalPath: string | null = null;
+        if (summary.mediaType) {
+          mediaLocalPath = await this.downloadAndSaveWaMedia(msg, summary);
+        }
 
         if (msg.key.fromMe) {
           if (waMessageId && this.sentBySystemIds.has(waMessageId)) {
             this.sentBySystemIds.delete(waMessageId);
             continue;
           }
-          this.handlers?.onHumanEchoMessage(jid, waMessageId, text.trim());
+          this.handlers?.onHumanEchoMessage(jid, waMessageId, summary.content.trim(), {
+            mediaType: summary.mediaType,
+            mediaName: summary.mediaName,
+            mediaMime: summary.mediaMime,
+            mediaLocalPath,
+          });
           continue;
         }
 
@@ -611,8 +632,12 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
           jid,
           phone,
           name,
-          text: text.trim(),
+          text: summary.content.trim(),
           waMessageId,
+          mediaType: summary.mediaType,
+          mediaName: summary.mediaName,
+          mediaMime: summary.mediaMime,
+          mediaLocalPath,
         });
       }
     });
@@ -901,17 +926,20 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
     const caption = input.caption?.trim() || undefined;
     const isImage = mime.startsWith('image/');
     const isVideo = mime.startsWith('video/') && input.buffer.byteLength <= 16 * 1024 * 1024;
+    const isAudio = mime.startsWith('audio/');
 
     const payload = isImage
       ? { image: input.buffer, mimetype: input.mimeType, caption }
       : isVideo
         ? { video: input.buffer, mimetype: input.mimeType, caption }
-        : {
-            document: input.buffer,
-            mimetype: input.mimeType || 'application/octet-stream',
-            fileName: input.fileName,
-            caption,
-          };
+        : isAudio
+          ? { audio: input.buffer, mimetype: input.mimeType }
+          : {
+              document: input.buffer,
+              mimetype: input.mimeType || 'application/octet-stream',
+              fileName: input.fileName,
+              caption,
+            };
 
     const sent = await this.sock.sendMessage(jid, payload);
     const waId = sent?.key?.id || null;
@@ -1014,23 +1042,131 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
     }
   }
 
+  private async downloadAndSaveWaMedia(
+    msg: any,
+    summary: { mediaType: MediaType | null; mediaName: string | null; mediaMime: string | null },
+  ): Promise<string | null> {
+    if (!this.sock || !summary.mediaType) return null;
+    try {
+      const buffer = (await downloadMediaMessage(
+        msg,
+        'buffer',
+        {},
+        {
+          logger: pino({ level: 'silent' }),
+          reuploadRequest: this.sock.updateMediaMessage,
+        },
+      )) as Buffer;
+
+      if (!buffer || !Buffer.isBuffer(buffer) || buffer.byteLength === 0) {
+        return null;
+      }
+      if (buffer.byteLength > 25 * 1024 * 1024) {
+        return null;
+      }
+
+      const extFromMime = (mime: string | null) => {
+        const clean = (mime || '').split(';')[0].trim().toLowerCase();
+        if (clean === 'image/jpeg') return '.jpg';
+        if (clean === 'image/png') return '.png';
+        if (clean === 'image/webp') return '.webp';
+        if (clean === 'image/gif') return '.gif';
+        if (clean === 'video/mp4') return '.mp4';
+        if (clean === 'video/webm') return '.webm';
+        if (clean === 'audio/ogg' || clean === 'audio/opus') return '.ogg';
+        if (clean === 'audio/mpeg') return '.mp3';
+        if (clean === 'application/pdf') return '.pdf';
+        return '';
+      };
+
+      const rawName =
+        summary.mediaName ||
+        `wa-${summary.mediaType}${extFromMime(summary.mediaMime) || '.bin'}`;
+      const safeName = path.basename(rawName).replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const mediaDir = path.join(resolveDataDir(), 'chat-media');
+      fs.mkdirSync(mediaDir, { recursive: true });
+      const destPath = path.join(mediaDir, `${crypto.randomUUID()}-${safeName}`);
+      fs.writeFileSync(destPath, buffer);
+      return destPath;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Re-sync saved WhatsApp address book contacts from server app state and update conversation labels.
    */
-  async syncWhatsAppContactsNow(): Promise<{ ok: boolean; message: string }> {
+  async syncWhatsAppContactsNow(): Promise<{
+    ok: boolean;
+    updatedConversations: number;
+    savedContactsCount: number;
+    message: string;
+  }> {
     if (!this.sock || this.state.status !== 'connected') {
-      return { ok: false, message: 'WhatsApp belum terhubung.' };
+      const localResult = this.repo.backfillConversationNamesFromContacts();
+      if (localResult.updatedConversations > 0) {
+        this.io?.emit('chat:updated', { historySync: this.state.historySync });
+      }
+      return {
+        ok: false,
+        ...localResult,
+        message:
+          localResult.updatedConversations > 0
+            ? `WA belum terhubung; ${localResult.updatedConversations} nama user diperbarui dari kontak lokal.`
+            : 'WhatsApp belum terhubung.',
+      };
     }
+
     try {
-      await this.sock.resyncAppState(['critical_unblock_low'], false);
+      for (const patchName of ['critical_unblock_low', 'regular_low'] as const) {
+        try {
+          await this.sock.resyncAppState([patchName], false);
+        } catch {
+          // ignore individual patch sync failure
+        }
+      }
+
+      const dbResult = this.repo.backfillConversationNamesFromContacts();
+      let profileUpdated = 0;
+
+      // Fallback: probe business profiles for unnamed non-simulated chats
+      const unnamed = this.repo
+        .listConversations({ tab: 'all' })
+        .filter((c) => c.is_simulated !== 1 && (!c.name || /^\+?\d+$/.test(c.name.replace(/[\s-]/g, ''))))
+        .slice(0, 15);
+
+      for (const conv of unnamed) {
+        try {
+          const profile = await this.sock.getBusinessProfile(conv.jid);
+          const bizName = (profile as { business_name?: string; verified_name?: string } | undefined)
+            ?.business_name ||
+            (profile as { verified_name?: string } | undefined)?.verified_name;
+          if (bizName && this.repo.applyConversationDisplayName(conv.jid, bizName)) {
+            profileUpdated += 1;
+          }
+        } catch {
+          // ignore non-business or unavailable profiles
+        }
+      }
+
+      const totalUpdated = dbResult.updatedConversations + profileUpdated;
+      this.io?.emit('contacts:updated', this.repo.getContactStats());
       this.io?.emit('chat:updated', { historySync: this.state.historySync });
+
       return {
         ok: true,
-        message: 'Sinkronisasi nama kontak WhatsApp selesai dipicu.',
+        updatedConversations: totalUpdated,
+        savedContactsCount: dbResult.savedContactsCount,
+        message:
+          totalUpdated > 0
+            ? `Sinkronisasi selesai: ${totalUpdated} nama user pada list chat diperbarui (${dbResult.savedContactsCount} kontak tersimpan).`
+            : `Sinkronisasi nama kontak WA selesai (${dbResult.savedContactsCount} kontak tersimpan).`,
       };
     } catch (err) {
       return {
         ok: false,
+        updatedConversations: 0,
+        savedContactsCount: 0,
         message:
           err instanceof Error ? err.message : 'Gagal menyinkronkan kontak dari server WhatsApp.',
       };

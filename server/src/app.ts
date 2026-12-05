@@ -60,8 +60,8 @@ export function createApp(options: CreateAppOptions = {}) {
         immediate: false,
       });
     },
-    onHumanEchoMessage: (jid, waMessageId, text) => {
-      orchestrator.handleExternalHumanEcho(jid, waMessageId, text);
+    onHumanEchoMessage: (jid, waMessageId, text, media) => {
+      orchestrator.handleExternalHumanEcho(jid, waMessageId, text, media);
     },
   });
 

@@ -38,11 +38,14 @@ export interface DriveBrowseResult {
 export function classifyMediaType(mimeType: string, fileName?: string): MediaType {
   const mime = (mimeType || '').toLowerCase();
   const ext = (fileName || '').toLowerCase();
-  if (mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/.test(ext)) {
+  if (mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg)$/.test(ext)) {
     return 'image';
   }
   if (mime.startsWith('video/') || /\.(mp4|mov|webm|mkv|avi|3gp)$/.test(ext)) {
     return 'video';
+  }
+  if (mime.startsWith('audio/') || /\.(mp3|ogg|opus|m4a|wav|aac|oga)$/.test(ext)) {
+    return 'audio';
   }
   if (mime === 'application/pdf' || ext.endsWith('.pdf')) {
     return 'pdf';
@@ -557,7 +560,7 @@ export class GoogleDriveService {
     const parts = [
       `'${escapedParent}' in parents`,
       'trashed = false',
-      "(mimeType = 'application/vnd.google-apps.folder' or not mimeType contains 'application/vnd.google-apps.')",
+      "(mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.document' or mimeType = 'application/vnd.google-apps.spreadsheet' or not mimeType contains 'application/vnd.google-apps.')",
     ];
     if (options?.q?.trim()) {
       const escapedSearch = options.q.trim().replace(/'/g, "\\'");
@@ -695,6 +698,17 @@ export class GoogleDriveService {
   async downloadFile(fileId: string): Promise<Buffer> {
     const resp = await this.driveFetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+    );
+    const arr = await resp.arrayBuffer();
+    return Buffer.from(arr);
+  }
+
+  async exportFile(fileId: string, exportMimeType: string): Promise<Buffer> {
+    const params = new URLSearchParams({
+      mimeType: exportMimeType,
+    });
+    const resp = await this.driveFetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?${params.toString()}`,
     );
     const arr = await resp.arrayBuffer();
     return Buffer.from(arr);

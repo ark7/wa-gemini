@@ -69,7 +69,7 @@ export interface Conversation {
   tags?: Tag[];
 }
 
-export type MediaType = 'image' | 'video' | 'pdf' | 'document';
+export type MediaType = 'image' | 'video' | 'audio' | 'pdf' | 'document';
 
 export interface ChatMessage {
   id: string;
@@ -500,4 +500,49 @@ export interface LocalBrowseResult {
   pinnedDir: string;
   folders: LocalFolderItem[];
   files: LocalFileItem[];
+}
+
+export interface DocViewerSection {
+  id: string;
+  heading?: string;
+  text: string;
+}
+
+export interface DocViewerData {
+  kind: 'doc';
+  source: 'local' | 'drive' | 'upload';
+  pathOrId?: string;
+  name: string;
+  mimeType: string;
+  sections: DocViewerSection[];
+  fullText: string;
+  truncated: boolean;
+}
+
+export interface SheetViewerTab {
+  name: string;
+  headers: string[];
+  rows: string[][];
+  totalRows: number;
+  truncated: boolean;
+}
+
+export interface SheetViewerData {
+  kind: 'sheet';
+  source: 'local' | 'drive' | 'upload';
+  pathOrId?: string;
+  name: string;
+  mimeType: string;
+  sheets: SheetViewerTab[];
+}
+
+export type FileViewerPayload = DocViewerData | SheetViewerData;
+
+export interface CustomMemeItem {
+  id: string;
+  name: string;
+  path: string;
+  mimeType: string;
+  size: number;
+  createdAt: number;
 }

@@ -2898,6 +2898,75 @@ export class AppRepository {
 
     return { names, phones, extraTerms };
   }
+
+  backfillConversationNamesFromContacts(): {
+    updatedConversations: number;
+    savedContactsCount: number;
+  } {
+    const contactRows = this.db
+      .prepare('SELECT jid, phone, full_name FROM contacts')
+      .all() as Array<{ jid: string; phone: string; full_name: string }>;
+
+    let updatedConversations = 0;
+    const convs = this.db
+      .prepare('SELECT jid, phone, name FROM conversations')
+      .all() as Array<{ jid: string; phone: string; name: string }>;
+
+    const contactByPhone = new Map<string, { jid: string; fullName: string; phone: string }>();
+    for (const c of contactRows) {
+      const fullName = c.full_name?.trim();
+      if (!fullName) continue;
+      const normPhone = tryNormalizeWhatsAppPhone(c.phone || c.jid.split('@')[0]);
+      if (normPhone) {
+        contactByPhone.set(normPhone, { jid: c.jid, fullName, phone: normPhone });
+      }
+      if (this.applyConversationDisplayName(c.jid, fullName, { force: true, phone: normPhone || c.phone })) {
+        updatedConversations += 1;
+      }
+    }
+
+    const linkRows = this.db
+      .prepare('SELECT lid_jid, pn_jid, phone FROM wa_identity_links')
+      .all() as Array<{ lid_jid: string; pn_jid: string; phone: string }>;
+
+    for (const conv of convs) {
+      const normPhone = tryNormalizeWhatsAppPhone(conv.phone || conv.jid.split('@')[0]);
+      const matched = normPhone ? contactByPhone.get(normPhone) : undefined;
+      if (matched) {
+        if (
+          this.applyConversationDisplayName(conv.jid, matched.fullName, {
+            force: true,
+            phone: matched.phone,
+          })
+        ) {
+          updatedConversations += 1;
+        }
+      }
+    }
+
+    for (const link of linkRows) {
+      const pnConv = this.getConversation(link.pn_jid);
+      const lidConv = this.getConversation(link.lid_jid);
+      const contactMatch = contactByPhone.get(link.phone);
+      const bestName =
+        contactMatch?.fullName ||
+        (pnConv && !isNumericPlaceholderName(pnConv.name, pnConv.phone) ? pnConv.name : '') ||
+        (lidConv && !isNumericPlaceholderName(lidConv.name, lidConv.phone) ? lidConv.name : '');
+      if (bestName) {
+        if (this.applyConversationDisplayName(link.lid_jid, bestName, { phone: link.phone })) {
+          updatedConversations += 1;
+        }
+        if (this.applyConversationDisplayName(link.pn_jid, bestName, { phone: link.phone })) {
+          updatedConversations += 1;
+        }
+      }
+    }
+
+    return {
+      updatedConversations,
+      savedContactsCount: contactRows.length,
+    };
+  }
 }
 
 export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {

@@ -3,6 +3,13 @@ import { z } from 'zod';
 import type { Server as SocketServer } from 'socket.io';
 import type { AppRepository } from '../db/repositories.js';
 import {
+  classifyViewerKind,
+  GOOGLE_DOC_MIME,
+  GOOGLE_SHEET_MIME,
+  MAX_VIEWER_FILE_BYTES,
+  parseFileForViewer,
+} from '../services/fileViewer.js';
+import {
   parseGoogleOAuthClientJson,
   type GoogleDriveService,
 } from '../services/gdrive.js';
@@ -225,7 +232,7 @@ export function createGDriveRouter(
     }
   });
 
-  const browseTypeSchema = z.enum(['all', 'image', 'video', 'pdf', 'document']).optional();
+  const browseTypeSchema = z.enum(['all', 'image', 'video', 'audio', 'pdf', 'document']).optional();
 
   router.get('/browse', async (req, res) => {
     const parsedType = browseTypeSchema.safeParse(req.query.type);
@@ -244,6 +251,123 @@ export function createGDriveRouter(
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membaca folder Drive' });
+    }
+  });
+
+  router.get('/files/:fileId/media', async (req, res) => {
+    const download = req.query.download === '1' || req.query.download === 'true';
+    try {
+      const meta = await drive.getFileMetadata(req.params.fileId);
+      let buffer: Buffer;
+      let contentType = meta.mimeType || 'application/octet-stream';
+      let fileName = meta.name || 'file';
+
+      if (meta.mimeType === GOOGLE_DOC_MIME) {
+        buffer = await drive.exportFile(meta.id, 'application/pdf');
+        contentType = 'application/pdf';
+        if (!fileName.toLowerCase().endsWith('.pdf')) fileName = `${fileName}.pdf`;
+      } else if (meta.mimeType === GOOGLE_SHEET_MIME) {
+        buffer = await drive.exportFile(
+          meta.id,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        );
+        contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        if (!/\.(xlsx|xls)$/i.test(fileName)) fileName = `${fileName}.xlsx`;
+      } else {
+        const sizeBytes = Number(meta.size || 0);
+        if (sizeBytes > 50 * 1024 * 1024) {
+          res.status(413).json({ error: 'Ukuran file melebihi batas 50 MB' });
+          return;
+        }
+        buffer = await drive.downloadFile(meta.id);
+      }
+
+      const total = buffer.byteLength;
+      const safeName = fileName.replace(/["\r\n]/g, '_');
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader(
+        'Content-Disposition',
+        `${download ? 'attachment' : 'inline'}; filename="${safeName}"`,
+      );
+
+      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
+      if (rangeHeader && rangeHeader.startsWith('bytes=') && total > 0) {
+        const [rawStart, rawEnd] = rangeHeader.replace(/^bytes=/, '').split('-');
+        let start = rawStart ? Number.parseInt(rawStart, 10) : 0;
+        let end = rawEnd ? Number.parseInt(rawEnd, 10) : total - 1;
+        if (!Number.isFinite(start) || start < 0) start = 0;
+        if (!Number.isFinite(end) || end >= total) end = total - 1;
+        if (start > end || start >= total) {
+          res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+          return;
+        }
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(end - start + 1));
+        res.send(buffer.subarray(start, end + 1));
+        return;
+      }
+
+      res.setHeader('Content-Length', String(total));
+      res.send(buffer);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memuat media Drive' });
+    }
+  });
+
+  router.get('/files/:fileId/content', async (req, res) => {
+    try {
+      const meta = await drive.getFileMetadata(req.params.fileId);
+      const kind = classifyViewerKind(meta.mimeType, meta.name);
+      if (!kind) {
+        res.status(415).json({
+          error: `Format file "${meta.name}" belum didukung di Doc/Sheet Viewer.`,
+        });
+        return;
+      }
+
+      let buffer: Buffer;
+      let effectiveName = meta.name;
+      let effectiveMime = meta.mimeType;
+
+      if (meta.mimeType === GOOGLE_DOC_MIME) {
+        buffer = await drive.exportFile(meta.id, 'text/plain');
+        effectiveName = meta.name.endsWith('.txt') ? meta.name : `${meta.name}.txt`;
+        effectiveMime = 'text/plain';
+      } else if (meta.mimeType === GOOGLE_SHEET_MIME) {
+        buffer = await drive.exportFile(
+          meta.id,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        );
+        effectiveName = /\.(xlsx|xls)$/i.test(meta.name) ? meta.name : `${meta.name}.xlsx`;
+        effectiveMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      } else {
+        const sizeBytes = Number(meta.size || 0);
+        if (sizeBytes > MAX_VIEWER_FILE_BYTES) {
+          res.status(413).json({ error: 'Ukuran file melebihi batas preview viewer (15 MB).' });
+          return;
+        }
+        buffer = await drive.downloadFile(meta.id);
+      }
+
+      const payload = await parseFileForViewer({
+        buffer,
+        fileName: effectiveName,
+        mimeType: effectiveMime,
+        source: 'drive',
+        pathOrId: meta.id,
+      });
+      res.json({
+        ...payload,
+        name: meta.name,
+        mimeType: meta.mimeType,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal membaca isi file Google Drive',
+      });
     }
   });
 
