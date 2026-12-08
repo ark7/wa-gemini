@@ -112,8 +112,10 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use('/api/updater', createUpdaterRouter(repo, updater));
 
   // Serve client production build if available
+  const envProjectRoot = process.env.WA_GEMINI_PROJECT_ROOT?.trim();
   const staticCandidates = [
     process.env.WA_GEMINI_STATIC_DIR?.trim(),
+    envProjectRoot ? path.join(path.resolve(envProjectRoot), 'client', 'dist') : '',
     path.resolve(__dirname, '..', '..', '..', 'client', 'dist'),
     path.resolve(process.cwd(), '..', 'client', 'dist'),
     path.resolve(process.cwd(), 'client', 'dist'),

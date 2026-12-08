@@ -10,8 +10,9 @@ Cocok untuk seluruh PC/laptop tim Customer Service (Windows 10/11 64-bit, **tanp
 
 1. **Unduh Installer dari GitHub Releases**:
    - Buka https://github.com/ark7/wa-gemini/releases lalu unduh salah satu:
-     - **`WA-Gemini-Setup-<versi>-x64.exe`** — Installer wizard klasik (*Next → Install → Finish*, otomatis buat shortcut Desktop & Start Menu).
-     - **`WA-Gemini-Portable-<versi>-x64.exe`** — Aplikasi 1 file portable (tinggal klik ganda langsung terbuka tanpa install).
+     - **`WA-Gemini-Setup-<versi>-x64.exe`** — Installer wizard klasik (*Next → Install → Finish*, otomatis buat shortcut Desktop & Start Menu, paling smooth untuk pemakaian harian).
+     - **`WA-Gemini-Portable-Folder-<versi>-win-x64.zip`** — **Portable Folder (Ekstrak 1×, Paling Smooth Tanpa Install)**: ekstrak sekali ke folder/flashdisk lalu klik ganda `WA-Gemini.exe` (launch instan 1–2 detik, tanpa ekstraksi ulang ke `%TEMP%`).
+     - **`WA-Gemini-Portable-<versi>-x64.exe`** — Aplikasi 1 file portable praktis (dilengkapi splash screen instan & bundle super ringkas).
    - *Alternatif*: jalankan file kecil **`installer/windows/WA-Gemini-QuickInstall.cmd`** agar otomatis mengunduh & menjalankan installer `.exe` terbaru.
 2. **Jalankan Instalasi**:
    - Klik ganda `WA-Gemini-Setup-<versi>-x64.exe`.
@@ -35,8 +36,9 @@ Cocok untuk seluruh PC/laptop tim Customer Service (Windows 10/11 64-bit, **tanp
 
 ---
 
-## Ringkasan Fitur & Panduan Interaktif (v1.3.4)
+## Ringkasan Fitur & Panduan Interaktif (v1.3.5)
 
+- **Portable & Installer Super Ringkas & Smooth**: backend dikemas menjadi 1 file tunggal (`esbuild`) dan berjalan di atas Node.js 22 bawaan Electron (memangkas ~5.900 file lepas & ratusan MB beban ekstraksi), dilengkapi splash screen instan saat buka Portable `.exe`, opsi **Portable Folder `.zip`** tanpa ekstraksi ulang, serta proteksi anti-crash untuk error retry WhatsApp/Baileys transien.
 - **Edit & Hapus Pesan 2-Arah WhatsApp**: arahkan kursor ke gelembung chat untuk **Edit inline** pesan teks keluar (batas 15 menit WhatsApp, tampil label `(diedit)`) atau **Hapus pesan** (*Hapus untuk Semua Orang* di WhatsApp maupun *Hapus di WA-Gemini Saja*), plus sinkronisasi 2-arah bila diedit/dihapus dari WhatsApp Web atau HP.
 - **Informasi Versi & Deteksi Update Otomatis**: nomor versi tampil jelas di Sidebar, judul window, System Tray, dan jendela splash startup; dilengkapi auto-check update di background, tombol `Cek` 1-klik, dan banner notifikasi saat rilis baru tersedia.
 - **Google Sheets Tanpa Upload, Copy Notes & Video Testimoni hingga 50 MB**: tempel langsung link Google Sheets/Docs di Viewer (tanpa upload), baca & salin isi sel panjang serta **Catatan / Note sel** Google Sheets, drag & drop video 1x jalan dengan progress bar upload, video hingga **50 MB** (`.mp4`/`.mov`) tetap terkirim sebagai video native, kolom balas bebas pesan error AI, dan balasan dari WhatsApp Web otomatis tampil di WA-Gemini.

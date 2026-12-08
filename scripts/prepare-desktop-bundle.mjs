@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 /**
  * Builds dist-installer/desktop-bundle cleanly for Electron extraResources:
- * - Isolated temp npm ci --omit=dev outside repo tree (prevents symlink/junction loops on Windows)
- * - Copies only node.exe from portable Windows Node.js v22 LTS archive
- * - Copies prebuilt server/dist, client/dist, package.json, wa-gemini.ico, and .wa-gemini-version.json
+ * - Bundles server/src/index.ts + all runtime dependencies into ONE minified CJS file
+ *   (server/dist/index.cjs, ~8 MB instead of ~5,900 loose node_modules files / 148 MB)
+ * - Uses Electron's built-in Node.js 22 runtime (ELECTRON_RUN_AS_NODE=1), eliminating
+ *   the redundant 80 MB runtime/node.exe binary
+ * - Generates wa-gemini.ico and portable-splash.bmp if missing
+ * - Copies prebuilt client/dist, package.json, wa-gemini.ico, .wa-gemini-version.json,
+ *   and optional bundled OAuth / updater configs
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -14,14 +17,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
-const NODE_WIN_VERSION = process.env.NODE_WIN_VERSION || '22.14.0';
-const NODE_BASE = `node-v${NODE_WIN_VERSION}-win-x64`;
-const NODE_ZIP_NAME = `${NODE_BASE}.zip`;
-const NODE_URL = `https://nodejs.org/dist/v${NODE_WIN_VERSION}/${NODE_ZIP_NAME}`;
-
 const OUT_DIR = path.join(ROOT, 'dist-installer');
 const BUNDLE_DIR = path.join(OUT_DIR, 'desktop-bundle');
-const CACHE_DIR = path.join(ROOT, '.cache');
 
 function run(cmd, cwd = ROOT) {
   execSync(cmd, { cwd, stdio: 'inherit' });
@@ -49,6 +46,63 @@ function copyRealTree(src, dest, options = {}) {
     } else if (stat.isFile()) {
       fs.copyFileSync(s, d);
     }
+  }
+}
+
+function resolveEsbuildBin() {
+  const ext = process.platform === 'win32' ? '.cmd' : '';
+  const candidates = [
+    path.join(ROOT, 'node_modules', '.bin', `esbuild${ext}`),
+    path.join(ROOT, 'client', 'node_modules', '.bin', `esbuild${ext}`),
+    path.join(ROOT, 'server', 'node_modules', '.bin', `esbuild${ext}`),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    'esbuild binary not found in node_modules/.bin, client/node_modules/.bin, or server/node_modules/.bin. Run npm install first.',
+  );
+}
+
+function bundleServerSingleFile(outFile) {
+  const esbuildBin = resolveEsbuildBin();
+  fs.mkdirSync(path.dirname(outFile), { recursive: true });
+  const args = [
+    path.join(ROOT, 'server', 'src', 'index.ts'),
+    '--bundle',
+    '--platform=node',
+    '--target=node22',
+    '--format=cjs',
+    `--outfile=${outFile}`,
+    '--minify',
+    '--external:node:sqlite',
+    '--external:sharp',
+    '--external:canvas',
+    '--external:jimp',
+    '--external:link-preview-js',
+    '--external:bufferutil',
+    '--external:utf-8-validate',
+    '--define:import.meta.url=import_meta_url',
+    '--banner:js=const import_meta_url = require("node:url").pathToFileURL(__filename).href;',
+  ];
+
+  console.log(`[desktop-bundle] Bundling server into single file via esbuild (${esbuildBin})...`);
+  if (process.platform === 'win32' && esbuildBin.toLowerCase().endsWith('.cmd')) {
+    execFileSync('cmd.exe', ['/d', '/s', '/c', esbuildBin, ...args], {
+      cwd: ROOT,
+      stdio: 'inherit',
+    });
+  } else {
+    execFileSync(esbuildBin, args, {
+      cwd: ROOT,
+      stdio: 'inherit',
+    });
+  }
+
+  if (!fs.existsSync(outFile) || fs.statSync(outFile).size < 100 * 1024) {
+    throw new Error(`Bundled server artifact missing or too small: ${outFile}`);
   }
 }
 
@@ -95,60 +149,27 @@ function injectBundledUpdaterToken(targetDir) {
   console.log('[desktop-bundle] Bundled config/updater-token.json included.');
 }
 
-async function ensureNodeWinZip() {
-  fs.mkdirSync(CACHE_DIR, { recursive: true });
-  const cachedPath = path.join(CACHE_DIR, NODE_ZIP_NAME);
-  if (fs.existsSync(cachedPath) && fs.statSync(cachedPath).size > 5 * 1024 * 1024) {
-    console.log(`[desktop-bundle] Using cached Node.js Windows runtime: ${cachedPath}`);
-    return cachedPath;
-  }
-
-  console.log(`[desktop-bundle] Downloading Node.js Windows x64: ${NODE_URL}`);
-  const resp = await fetch(NODE_URL);
-  if (!resp.ok) {
-    throw new Error(`Failed to download ${NODE_URL}: HTTP ${resp.status}`);
-  }
-  const buf = Buffer.from(await resp.arrayBuffer());
-  fs.writeFileSync(cachedPath, buf);
-  console.log(`[desktop-bundle] Downloaded ${NODE_ZIP_NAME} (${(buf.length / (1024 * 1024)).toFixed(1)} MB)`);
-  return cachedPath;
-}
-
-function extractZip(zipPath, destDir) {
-  fs.rmSync(destDir, { recursive: true, force: true });
-  fs.mkdirSync(destDir, { recursive: true });
-
-  if (process.platform === 'win32') {
-    for (const attempt of [
-      () => execFileSync('tar', ['-xf', zipPath, '-C', destDir], { stdio: 'inherit' }),
-      () => execFileSync('7z', ['x', zipPath, `-o${destDir}`, '-y'], { stdio: 'pipe' }),
-      () =>
-        execFileSync(
-          'pwsh',
-          ['-NoProfile', '-Command', `Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force`],
-          { stdio: 'inherit' },
-        ),
-    ]) {
-      try {
-        attempt();
-        return;
-      } catch {
-        // try next extractor
+function measureTree(dir) {
+  let files = 0;
+  let bytes = 0;
+  const walk = (curr) => {
+    for (const entry of fs.readdirSync(curr, { withFileTypes: true })) {
+      const full = path.join(curr, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        files += 1;
+        bytes += fs.statSync(full).size;
       }
     }
-    throw new Error(`Unable to extract ZIP archive on Windows: ${zipPath}`);
-  }
-
-  try {
-    execFileSync('7z', ['x', zipPath, `-o${destDir}`, '-y'], { stdio: 'pipe' });
-  } catch {
-    execFileSync('unzip', ['-q', zipPath, '-d', destDir], { stdio: 'inherit' });
-  }
+  };
+  walk(dir);
+  return { files, bytes };
 }
 
 async function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  const version = pkg.version || '1.2.0';
+  const version = pkg.version || '1.3.5';
 
   if (
     !fs.existsSync(path.join(ROOT, 'server', 'dist', 'index.js')) ||
@@ -165,92 +186,56 @@ async function main() {
     });
   }
 
-  const nodeZip = await ensureNodeWinZip();
-  const extractTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-gemini-node-win-'));
-  const npmIsolateTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-gemini-prod-deps-'));
-
-  try {
-    console.log('[desktop-bundle] Extracting Windows node.exe runtime...');
-    extractZip(nodeZip, extractTmp);
-    const nodeExeSrc = path.join(extractTmp, NODE_BASE, 'node.exe');
-    if (!fs.existsSync(nodeExeSrc)) {
-      throw new Error(`node.exe not found at ${nodeExeSrc}`);
-    }
-
-    // Install production deps strictly OUTSIDE repo tree to prevent self-junction loops on Windows
-    console.log(`[desktop-bundle] Installing server production deps in isolated dir: ${npmIsolateTmp}`);
-    fs.copyFileSync(path.join(ROOT, 'server', 'package.json'), path.join(npmIsolateTmp, 'package.json'));
-    const lockSrc = path.join(ROOT, 'server', 'package-lock.json');
-    if (fs.existsSync(lockSrc)) {
-      fs.copyFileSync(lockSrc, path.join(npmIsolateTmp, 'package-lock.json'));
-      run('npm ci --omit=dev --ignore-scripts --no-audit --no-fund', npmIsolateTmp);
-    } else {
-      run('npm install --omit=dev --ignore-scripts --no-audit --no-fund', npmIsolateTmp);
-    }
-
-    const isolatedModules = path.join(npmIsolateTmp, 'node_modules');
-    const spuriousWaGemini = path.join(isolatedModules, 'wa-gemini');
-    if (fs.existsSync(spuriousWaGemini)) {
-      const st = fs.lstatSync(spuriousWaGemini);
-      console.warn(
-        `[desktop-bundle] Ignoring spurious isolated node_modules/wa-gemini (isSymlink=${st.isSymbolicLink()}, isDir=${st.isDirectory()})`,
-      );
-    }
-
-    console.log(`[desktop-bundle] Assembling ${BUNDLE_DIR}...`);
-    fs.rmSync(BUNDLE_DIR, { recursive: true, force: true });
-    fs.mkdirSync(BUNDLE_DIR, { recursive: true });
-
-    // 1. Embedded node.exe only (minimal footprint)
-    fs.mkdirSync(path.join(BUNDLE_DIR, 'runtime'), { recursive: true });
-    fs.copyFileSync(nodeExeSrc, path.join(BUNDLE_DIR, 'runtime', 'node.exe'));
-
-    // 2. Server build + clean prod node_modules
-    const serverDest = path.join(BUNDLE_DIR, 'server');
-    copyRealTree(path.join(ROOT, 'server', 'dist'), path.join(serverDest, 'dist'));
-    fs.copyFileSync(path.join(ROOT, 'server', 'package.json'), path.join(serverDest, 'package.json'));
-    copyRealTree(isolatedModules, path.join(serverDest, 'node_modules'), {
-      skipNames: new Set(['wa-gemini', 'wa-gemini-server', '.bin']),
+  const splashPath = path.join(ROOT, 'installer', 'windows', 'portable-splash.bmp');
+  if (!fs.existsSync(splashPath)) {
+    execFileSync('node', [path.join(ROOT, 'installer', 'windows', 'generate-splash.mjs')], {
+      stdio: 'inherit',
     });
-    if (fs.existsSync(path.join(serverDest, 'node_modules', 'wa-gemini'))) {
-      throw new Error('Failed to exclude node_modules/wa-gemini from assembled bundle.');
-    }
-
-    // 3. Client dist & app assets
-    copyRealTree(path.join(ROOT, 'client', 'dist'), path.join(BUNDLE_DIR, 'client', 'dist'));
-    fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(BUNDLE_DIR, 'package.json'));
-    fs.copyFileSync(icoPath, path.join(BUNDLE_DIR, 'wa-gemini.ico'));
-    injectBundledOAuthJson(BUNDLE_DIR);
-    injectBundledUpdaterToken(BUNDLE_DIR);
-
-    let commitSha = null;
-    try {
-      commitSha = execSync('git rev-parse HEAD', { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] })
-        .toString()
-        .trim();
-    } catch {
-      commitSha = null;
-    }
-
-    fs.writeFileSync(
-      path.join(BUNDLE_DIR, '.wa-gemini-version.json'),
-      JSON.stringify(
-        {
-          version,
-          commitSha,
-          nodeWindowsVersion: NODE_WIN_VERSION,
-          packagedAt: new Date().toISOString(),
-        },
-        null,
-        2,
-      ),
-    );
-
-    console.log(`[desktop-bundle] Ready: ${BUNDLE_DIR}`);
-  } finally {
-    fs.rmSync(extractTmp, { recursive: true, force: true });
-    fs.rmSync(npmIsolateTmp, { recursive: true, force: true });
   }
+
+  console.log(`[desktop-bundle] Assembling compact ${BUNDLE_DIR}...`);
+  fs.rmSync(BUNDLE_DIR, { recursive: true, force: true });
+  fs.mkdirSync(BUNDLE_DIR, { recursive: true });
+
+  // 1. Single-file server bundle (runs on Electron's built-in Node 22 via ELECTRON_RUN_AS_NODE=1)
+  const serverBundleOut = path.join(BUNDLE_DIR, 'server', 'dist', 'index.cjs');
+  bundleServerSingleFile(serverBundleOut);
+
+  // 2. Client dist & app assets
+  copyRealTree(path.join(ROOT, 'client', 'dist'), path.join(BUNDLE_DIR, 'client', 'dist'));
+  fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(BUNDLE_DIR, 'package.json'));
+  fs.copyFileSync(icoPath, path.join(BUNDLE_DIR, 'wa-gemini.ico'));
+  injectBundledOAuthJson(BUNDLE_DIR);
+  injectBundledUpdaterToken(BUNDLE_DIR);
+
+  let commitSha = null;
+  try {
+    commitSha = execSync('git rev-parse HEAD', { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim();
+  } catch {
+    commitSha = null;
+  }
+
+  fs.writeFileSync(
+    path.join(BUNDLE_DIR, '.wa-gemini-version.json'),
+    JSON.stringify(
+      {
+        version,
+        commitSha,
+        runtimeMode: 'electron-node',
+        serverBundle: 'server/dist/index.cjs',
+        packagedAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
+  );
+
+  const stats = measureTree(BUNDLE_DIR);
+  console.log(
+    `[desktop-bundle] Ready: ${BUNDLE_DIR} (${stats.files} files, ${(stats.bytes / (1024 * 1024)).toFixed(2)} MB)`,
+  );
 }
 
 main().catch((err) => {

@@ -88,12 +88,31 @@ describe('Windows Installed Mode Paths & Installer Assets', () => {
       expect(fs.existsSync(path.join(PROJECT_ROOT, rel))).toBe(true);
     }
 
+    const splashPath = path.join(PROJECT_ROOT, 'installer', 'windows', 'portable-splash.bmp');
+    expect(fs.existsSync(splashPath)).toBe(true);
+    const bmp = fs.readFileSync(splashPath);
+    expect(bmp.subarray(0, 2).toString('ascii')).toBe('BM');
+    expect(bmp.readInt32LE(18)).toBe(480);
+    expect(bmp.readInt32LE(22)).toBe(240);
+    expect(bmp.readUInt16LE(28)).toBe(24);
+
     const desktopPkg = JSON.parse(
       fs.readFileSync(path.join(PROJECT_ROOT, 'desktop', 'package.json'), 'utf8'),
-    ) as { build?: { files?: string[]; win?: { target?: Array<{ target: string }> } } };
+    ) as {
+      build?: {
+        files?: string[];
+        electronLanguages?: string[];
+        portable?: { splashImage?: string; unpackDirName?: boolean | string };
+        win?: { target?: Array<{ target: string }> };
+      };
+    };
     const targets = (desktopPkg.build?.win?.target || []).map((t) => t.target);
     expect(targets).toContain('nsis');
     expect(targets).toContain('portable');
+    expect(targets).toContain('zip');
+    expect(desktopPkg.build?.electronLanguages).toEqual(['en-US', 'id']);
+    expect(desktopPkg.build?.portable?.splashImage).toContain('portable-splash.bmp');
+    expect(desktopPkg.build?.portable?.unpackDirName).toBe(false);
     expect(desktopPkg.build?.files).toContain('url-helper.cjs');
     expect(desktopPkg.build?.files).toContain('splash.html');
 

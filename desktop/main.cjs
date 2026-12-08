@@ -145,7 +145,8 @@ async function waitForServerReady(serverInfo, runId, maxWaitMs = 35000) {
         reason: `Server backend berhenti mendadak (exit code: ${serverProcess.exitCode}).`,
       };
     }
-    await new Promise((r) => setTimeout(r, 400));
+    const elapsed = Date.now() - startedAt;
+    await new Promise((r) => setTimeout(r, elapsed < 3000 ? 150 : 350));
   }
   return {
     ok: false,
@@ -153,6 +154,33 @@ async function waitForServerReady(serverInfo, runId, maxWaitMs = 35000) {
     resolvedUrl: null,
     reason: `Server tidak merespons di ${serverInfo.healthUrl} dalam ${Math.round(maxWaitMs / 1000)} detik.`,
   };
+}
+
+function resolveServerRuntime(bundleDir) {
+  const bundledNode = path.join(
+    bundleDir,
+    'runtime',
+    process.platform === 'win32' ? 'node.exe' : 'node',
+  );
+  if (fs.existsSync(bundledNode)) {
+    return { execPath: bundledNode, runAsNode: false, label: bundledNode };
+  }
+  if (app.isPackaged) {
+    return {
+      execPath: process.execPath,
+      runAsNode: true,
+      label: `${process.execPath} (ELECTRON_RUN_AS_NODE)`,
+    };
+  }
+  return { execPath: 'node', runAsNode: false, label: 'node' };
+}
+
+function resolveServerEntry(bundleDir) {
+  const candidates = [
+    path.join(bundleDir, 'server', 'dist', 'index.cjs'),
+    path.join(bundleDir, 'server', 'dist', 'index.js'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || candidates[0];
 }
 
 function startBackendServer(targetServer) {
@@ -179,13 +207,8 @@ function startBackendServer(targetServer) {
   }
   logStream = fs.createWriteStream(logFile, { flags: 'a' });
 
-  const bundledNode = path.join(
-    bundleDir,
-    'runtime',
-    process.platform === 'win32' ? 'node.exe' : 'node',
-  );
-  const nodeExe = fs.existsSync(bundledNode) ? bundledNode : 'node';
-  const serverEntry = path.join(bundleDir, 'server', 'dist', 'index.js');
+  const runtime = resolveServerRuntime(bundleDir);
+  const serverEntry = resolveServerEntry(bundleDir);
   const staticDir = path.join(bundleDir, 'client', 'dist');
 
   if (!fs.existsSync(serverEntry)) {
@@ -194,6 +217,7 @@ function startBackendServer(targetServer) {
 
   const env = {
     ...process.env,
+    WA_GEMINI_PROJECT_ROOT: bundleDir,
     WA_GEMINI_DATA_DIR: dataDir,
     WA_GEMINI_STATIC_DIR: staticDir,
     WA_GEMINI_OAUTH_JSON_PATH: path.join(bundleDir, 'config', 'google-oauth-client.json'),
@@ -204,20 +228,29 @@ function startBackendServer(targetServer) {
     HOST: targetServer.bindHost,
     PORT: String(targetServer.port),
   };
+  if (runtime.runAsNode) {
+    env.ELECTRON_RUN_AS_NODE = '1';
+  } else {
+    delete env.ELECTRON_RUN_AS_NODE;
+  }
 
-  const startLine = `[${new Date().toISOString()}] Starting WA-Gemini server (${nodeExe}) at ${targetServer.url}...`;
+  const startLine = `[${new Date().toISOString()}] Starting WA-Gemini server (${runtime.label}) at ${targetServer.url}...`;
   logStream.write(`\n${startLine}\n`);
   appendRecentLog(startLine);
 
-  serverProcess = spawn(nodeExe, [serverEntry], {
-    cwd: path.join(bundleDir, 'server'),
+  const serverCwd = fs.existsSync(path.join(bundleDir, 'server'))
+    ? path.join(bundleDir, 'server')
+    : bundleDir;
+
+  serverProcess = spawn(runtime.execPath, [serverEntry], {
+    cwd: serverCwd,
     env,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
   serverProcess.on('error', (err) => {
-    const msg = `Gagal menjalankan runtime Node (${nodeExe}): ${err.message}`;
+    const msg = `Gagal menjalankan runtime Node (${runtime.label}): ${err.message}`;
     serverSpawnError = msg;
     logStream?.write(`${msg}\n`);
     appendRecentLog(msg);
@@ -251,27 +284,37 @@ function startBackendServer(targetServer) {
   });
 }
 
-function stopBackendServer() {
-  if (!serverProcess || serverProcess.exitCode !== null) {
-    serverProcess = null;
-    return;
-  }
-
-  const pid = serverProcess.pid;
+function closeLogStream() {
+  if (!logStream) return;
   try {
-    if (process.platform === 'win32' && pid) {
-      execSync(`taskkill /pid ${pid} /T /F`, { stdio: 'ignore', windowsHide: true });
-    } else {
-      serverProcess.kill('SIGTERM');
-    }
+    logStream.end();
   } catch {
+    // ignore
+  }
+  logStream = null;
+}
+
+function stopBackendServer() {
+  if (serverProcess && serverProcess.exitCode === null) {
+    const pid = serverProcess.pid;
     try {
-      serverProcess.kill();
+      if (process.platform === 'win32' && pid) {
+        execSync(`taskkill /pid ${pid} /T /F`, { stdio: 'ignore', windowsHide: true });
+      } else {
+        serverProcess.kill('SIGTERM');
+      }
     } catch {
-      // ignore
+      try {
+        serverProcess.kill();
+      } catch {
+        // ignore
+      }
     }
   }
   serverProcess = null;
+  if (isQuitting) {
+    closeLogStream();
+  }
 }
 
 function isAllowedAppUrl(targetUrl) {
@@ -301,6 +344,8 @@ function createMainWindow() {
     height: 860,
     minWidth: 1024,
     minHeight: 680,
+    show: false,
+    backgroundColor: '#f8fafc',
     title: `WA-Gemini v${APP_VERSION} - AI Sales & Supervisor`,
     icon: getAppIcon(),
     autoHideMenuBar: true,
@@ -309,6 +354,12 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+    }
   });
 
   mainWindow.loadFile(path.join(__dirname, 'splash.html')).catch(() => {});
@@ -468,7 +519,7 @@ async function bootstrapAndConnect(options = {}) {
         message: `Masih menunggu respon ${serverInfo.url}... Anda bisa tunggu atau ganti port di bawah.`,
       });
     }
-  }, 5000);
+  }, 8000);
 
   try {
     let targetLoadUrl = await checkServerHealthy(serverInfo);

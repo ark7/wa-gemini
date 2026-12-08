@@ -7,14 +7,22 @@ import { randomUUID } from 'node:crypto';
 import type { StyleProfile } from '../types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PROJECT_ROOT = path.resolve(__dirname, '..', '..', '..');
+const FALLBACK_PROJECT_ROOT = path.resolve(__dirname, '..', '..', '..');
+
+export function resolveProjectRoot(): string {
+  const custom = process.env.WA_GEMINI_PROJECT_ROOT?.trim();
+  if (custom) {
+    return path.resolve(custom);
+  }
+  return FALLBACK_PROJECT_ROOT;
+}
 
 export function resolveDataDir(): string {
   const custom = process.env.WA_GEMINI_DATA_DIR?.trim();
   if (custom) {
     return path.resolve(custom);
   }
-  return path.join(PROJECT_ROOT, 'data');
+  return path.join(resolveProjectRoot(), 'data');
 }
 
 export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {

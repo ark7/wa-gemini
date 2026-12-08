@@ -173,11 +173,15 @@ export class GoogleDriveService {
       }
     }
 
+    const envProjectRoot = process.env.WA_GEMINI_PROJECT_ROOT?.trim();
     const candidates = [
+      envProjectRoot
+        ? path.join(path.resolve(envProjectRoot), 'config', 'google-oauth-client.json')
+        : '',
       path.resolve(__dirname, '..', '..', '..', 'config', 'google-oauth-client.json'),
       path.resolve(process.cwd(), '..', 'config', 'google-oauth-client.json'),
       path.resolve(process.cwd(), 'config', 'google-oauth-client.json'),
-    ];
+    ].filter(Boolean);
     for (const candidate of candidates) {
       if (!fs.existsSync(candidate)) continue;
       try {

@@ -44,3 +44,17 @@ const shutdown = async () => {
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+// Guard against transient Baileys/network unhandled rejections (e.g. Boom bad-request 400
+// inside sendRetryRequest/assertSessions) so the desktop backend never dies silently.
+process.on('unhandledRejection', (reason) => {
+  const err = reason as { message?: string; isBoom?: boolean; output?: { statusCode?: number }; stack?: string };
+  const status = err?.output?.statusCode;
+  const label = err?.message || String(reason);
+  console.error(
+    `[WA-Gemini] Unhandled promise rejection (kept alive)${status ? ` [status=${status}]` : ''}: ${label}`,
+  );
+  if (err?.stack) {
+    console.error(err.stack);
+  }
+});

@@ -346,4 +346,27 @@ describe('Repository & Windows Desktop Updater Service', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('resolves WA_GEMINI_PROJECT_ROOT and detects compact single-file desktop bundle (index.cjs)', async () => {
+    const prevProjectRoot = process.env.WA_GEMINI_PROJECT_ROOT;
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-gemini-compact-root-'));
+    fs.mkdirSync(path.join(tmpRoot, 'server', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({ version: '1.3.5' }));
+    fs.writeFileSync(path.join(tmpRoot, 'server', 'dist', 'index.cjs'), '// compact bundle');
+    delete process.env.WA_GEMINI_APP_MODE;
+    process.env.WA_GEMINI_PROJECT_ROOT = tmpRoot;
+
+    const ctx = createApp({ dbPath: ':memory:' });
+    try {
+      const healthRes = await request(ctx.app).get('/api/health').expect(200);
+      expect(healthRes.body.version).toBe('1.3.5');
+      expect(ctx.updater.detectAppMode(false)).toBe('desktop-nsis');
+    } finally {
+      if (prevProjectRoot === undefined) delete process.env.WA_GEMINI_PROJECT_ROOT;
+      else process.env.WA_GEMINI_PROJECT_ROOT = prevProjectRoot;
+      ctx.orchestrator.clearAllTimers();
+      ctx.db.close();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

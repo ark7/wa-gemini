@@ -131,10 +131,15 @@ export class UpdaterService {
     message: '',
   };
 
+  private readonly projectRoot: string;
+
   constructor(
     private readonly repo: AppRepository,
-    private readonly projectRoot: string = DEFAULT_PROJECT_ROOT,
-  ) {}
+    projectRoot?: string,
+  ) {
+    const envRoot = process.env.WA_GEMINI_PROJECT_ROOT?.trim();
+    this.projectRoot = projectRoot || (envRoot ? path.resolve(envRoot) : DEFAULT_PROJECT_ROOT);
+  }
 
   attachSocketServer(io: SocketServer) {
     this.io = io;
@@ -199,7 +204,9 @@ export class UpdaterService {
   detectAppMode(hasGitRepo: boolean): AppUpdateMode {
     const forceMode = process.env.WA_GEMINI_APP_MODE?.trim().toLowerCase();
     const isEmbeddedRuntime =
-      !hasGitRepo && fs.existsSync(path.join(this.projectRoot, 'runtime', 'node.exe'));
+      !hasGitRepo &&
+      (fs.existsSync(path.join(this.projectRoot, 'runtime', 'node.exe')) ||
+        fs.existsSync(path.join(this.projectRoot, 'server', 'dist', 'index.cjs')));
 
     if (forceMode === 'desktop' || isEmbeddedRuntime) {
       const variant = process.env.WA_GEMINI_DESKTOP_VARIANT?.trim().toLowerCase();
