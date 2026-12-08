@@ -4,10 +4,12 @@ import type { Server as SocketServer } from 'socket.io';
 import type { AppRepository } from '../db/repositories.js';
 import {
   classifyViewerKind,
+  fetchPublicGoogleFileForViewer,
   GOOGLE_DOC_MIME,
   GOOGLE_SHEET_MIME,
   MAX_VIEWER_FILE_BYTES,
   parseFileForViewer,
+  parseGoogleUrl,
 } from '../services/fileViewer.js';
 import {
   parseGoogleOAuthClientJson,
@@ -314,6 +316,79 @@ export function createGDriveRouter(
       res.send(buffer);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memuat media Drive' });
+    }
+  });
+
+  router.post('/open-url', async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const parsed = parseGoogleUrl(rawUrl);
+    if (!parsed) {
+      res.status(400).json({
+        error:
+          'Link tidak valid. Tempel link Google Sheets (docs.google.com/spreadsheets/d/...), Google Docs, atau Google Drive.',
+      });
+      return;
+    }
+
+    const status = buildStatus();
+    if (status.authReady) {
+      try {
+        const meta = await drive.getFileMetadata(parsed.fileId);
+        const kind = classifyViewerKind(meta.mimeType, meta.name);
+        if (kind) {
+          let buffer: Buffer;
+          let effectiveName = meta.name;
+          let effectiveMime = meta.mimeType;
+
+          if (meta.mimeType === GOOGLE_DOC_MIME) {
+            buffer = await drive.exportFile(meta.id, 'text/plain');
+            effectiveName = meta.name.endsWith('.txt') ? meta.name : `${meta.name}.txt`;
+            effectiveMime = 'text/plain';
+          } else if (meta.mimeType === GOOGLE_SHEET_MIME) {
+            buffer = await drive.exportFile(
+              meta.id,
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            );
+            effectiveName = /\.(xlsx|xls)$/i.test(meta.name) ? meta.name : `${meta.name}.xlsx`;
+            effectiveMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+          } else {
+            const sizeBytes = Number(meta.size || 0);
+            if (sizeBytes > MAX_VIEWER_FILE_BYTES) {
+              res.status(413).json({ error: 'Ukuran file melebihi batas preview viewer (15 MB).' });
+              return;
+            }
+            buffer = await drive.downloadFile(meta.id);
+          }
+
+          const payload = await parseFileForViewer({
+            buffer,
+            fileName: effectiveName,
+            mimeType: effectiveMime,
+            source: 'drive',
+            pathOrId: meta.id,
+          });
+          res.json({
+            ...payload,
+            name: meta.name,
+            mimeType: meta.mimeType,
+          });
+          return;
+        }
+      } catch {
+        // Fallback to public export link below if file is shared publicly outside own Drive
+      }
+    }
+
+    try {
+      const payload = await fetchPublicGoogleFileForViewer(rawUrl);
+      res.json(payload);
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal membuka link Google Sheets/Docs ke Viewer',
+      });
     }
   });
 

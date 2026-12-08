@@ -35,8 +35,11 @@ Cocok untuk seluruh PC/laptop tim Customer Service (Windows 10/11 64-bit, **tanp
 
 ---
 
-## Ringkasan Fitur & Panduan Interaktif (v1.3.3)
+## Ringkasan Fitur & Panduan Interaktif (v1.3.4)
 
+- **Edit & Hapus Pesan 2-Arah WhatsApp**: arahkan kursor ke gelembung chat untuk **Edit inline** pesan teks keluar (batas 15 menit WhatsApp, tampil label `(diedit)`) atau **Hapus pesan** (*Hapus untuk Semua Orang* di WhatsApp maupun *Hapus di WA-Gemini Saja*), plus sinkronisasi 2-arah bila diedit/dihapus dari WhatsApp Web atau HP.
+- **Informasi Versi & Deteksi Update Otomatis**: nomor versi tampil jelas di Sidebar, judul window, System Tray, dan jendela splash startup; dilengkapi auto-check update di background, tombol `Cek` 1-klik, dan banner notifikasi saat rilis baru tersedia.
+- **Google Sheets Tanpa Upload, Copy Notes & Video Testimoni hingga 50 MB**: tempel langsung link Google Sheets/Docs di Viewer (tanpa upload), baca & salin isi sel panjang serta **Catatan / Note sel** Google Sheets, drag & drop video 1x jalan dengan progress bar upload, video hingga **50 MB** (`.mp4`/`.mov`) tetap terkirim sebagai video native, kolom balas bebas pesan error AI, dan balasan dari WhatsApp Web otomatis tampil di WA-Gemini.
 - **Drag & Drop Multi-Media & Auto-Preview `Doc Viewer` / `Sheet Viewer` (2 Tab)**: seret satu atau banyak file format apapun (gambar, GIF, video `.mp4/.mov/.webm/.mkv`, audio, PDF, DOCX, XLSX, ODS, ZIP) dari Sidebar Lokal, Google Drive, atau File Explorer langsung ke dialog chat; klik file dokumen/spreadsheet untuk langsung melihat & menyalin isinya di stack `Doc Viewer` & `Sheet Viewer` (termasuk toggle **Preview PDF** visual).
 - **Pemutar Video Lengkap, Media Chat Normal & Emoji/Meme Picker**: gambar/stiker, video (inline + tombol **Perbesar** Video Lightbox), audio/voice note, dan dokumen tampil utuh di dialog chat; tombol **`😊`** di samping `📎` menyediakan **Emoji / Icon** (insert ke kursor) serta **Meme & Stiker** (bawaan CS + unggah meme kustom).
 - **Sync Nama List User vs Dialog Anonim**: klik **Sync Nama** untuk menarik nama kontak WhatsApp ke daftar user kiri, sementara gelembung percakapan di tengah tetap anonim dengan label **Customer** dan **Customer Service**.

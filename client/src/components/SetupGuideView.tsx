@@ -43,9 +43,12 @@ interface SetupGuideViewProps {
   summary: DashboardSummary | null;
   waStatus: WhatsAppStatus;
   settings: MaskedSettings | null;
+  initialSubTab?: 'checklist' | 'gdrive' | 'updater' | 'windows';
+  subTabNonce?: number;
   onNavigate: (tab: NavTab) => void;
   onSettingsChanged?: () => void;
   onUpdateStatusChanged?: (hasUpdate: boolean) => void;
+  onUpdaterStatusChanged?: (status: UpdaterStatus) => void;
 }
 
 function CopySnippet({ label, code }: { label: string; code: string }) {
@@ -83,11 +86,22 @@ export function SetupGuideView({
   summary,
   waStatus,
   settings,
+  initialSubTab,
+  subTabNonce,
   onNavigate,
   onSettingsChanged,
   onUpdateStatusChanged,
+  onUpdaterStatusChanged,
 }: SetupGuideViewProps) {
-  const [subTab, setSubTab] = useState<'checklist' | 'gdrive' | 'updater' | 'windows'>('checklist');
+  const [subTab, setSubTab] = useState<'checklist' | 'gdrive' | 'updater' | 'windows'>(
+    initialSubTab || 'checklist',
+  );
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab, subTabNonce]);
 
   // Google Drive Workspace state (100% Google Sign-In OAuth 2.0 + PKCE)
   const [gdriveStatus, setGdriveStatus] = useState<GDriveStatus | null>(null);
@@ -130,6 +144,7 @@ export function SetupGuideView({
       setRepoUrl(upd.repoConfig.repo_url || 'https://github.com/ark7/wa-gemini');
       setRepoBranch(upd.repoConfig.repo_branch || 'main');
       onUpdateStatusChanged?.(Boolean(upd.lastCheck?.hasUpdate));
+      onUpdaterStatusChanged?.(upd);
     } catch {
       // ignore initial load errors
     }
@@ -161,12 +176,20 @@ export function SetupGuideView({
         .catch(() => {});
     };
 
+    const onUpdaterStatus = (next: UpdaterStatus) => {
+      setUpdaterStatus(next);
+      onUpdateStatusChanged?.(Boolean(next.lastCheck?.hasUpdate));
+      onUpdaterStatusChanged?.(next);
+    };
+
     socket.on('gdrive:updated', onDriveUpdated);
     socket.on('updater:progress', setUpdateProgress);
+    socket.on('updater:status', onUpdaterStatus);
     window.addEventListener('focus', onFocus);
     return () => {
       socket.off('gdrive:updated', onDriveUpdated);
       socket.off('updater:progress', setUpdateProgress);
+      socket.off('updater:status', onUpdaterStatus);
       window.removeEventListener('focus', onFocus);
     };
   }, []);
@@ -316,6 +339,7 @@ export function SetupGuideView({
       const upd = await api.getUpdaterStatus();
       setUpdaterStatus(upd);
       onUpdateStatusChanged?.(check.hasUpdate);
+      onUpdaterStatusChanged?.(upd);
       if (check.error) setUpdateError(check.error);
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : 'Gagal mengecek update');
@@ -342,6 +366,7 @@ export function SetupGuideView({
       setUpdaterStatus(upd);
       setUpdateProgress(upd.progress || null);
       onUpdateStatusChanged?.(false);
+      onUpdaterStatusChanged?.(upd);
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : 'Gagal menerapkan update');
     } finally {
@@ -1127,6 +1152,69 @@ export function SetupGuideView({
                       GitHub Releases
                     </a>
                   )}
+                </div>
+              </div>
+
+              {/* Version Comparison Summary Cards */}
+              <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Versi Terpasang
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-2">
+                    <span className="text-lg font-extrabold text-slate-900">
+                      v{updaterStatus?.local.packageVersion || '1.0.0'}
+                    </span>
+                    {updaterStatus?.local.localShortCommit && (
+                      <code className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[11px] text-slate-700">
+                        {updaterStatus.local.localShortCommit}
+                      </code>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {updaterStatus?.local.localCommitDate
+                      ? `Build: ${new Date(updaterStatus.local.localCommitDate).toLocaleString('id-ID')}`
+                      : 'Tanggal build tidak tersedia'}
+                  </p>
+                </div>
+
+                <div
+                  className={`rounded-xl border p-3.5 text-xs ${
+                    lastCheck?.hasUpdate
+                      ? 'border-indigo-200 bg-indigo-50/60'
+                      : lastCheck && !lastCheck.error
+                        ? 'border-emerald-200 bg-emerald-50/50'
+                        : 'border-slate-200 bg-slate-50'
+                  }`}
+                >
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Versi Terbaru di GitHub
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-2">
+                    <span className="text-lg font-extrabold text-slate-900">
+                      {lastCheck?.latestVersion
+                        ? `v${lastCheck.latestVersion}`
+                        : lastCheck?.remoteShortCommit
+                          ? lastCheck.remoteShortCommit
+                          : 'Belum dicek'}
+                    </span>
+                    {lastCheck && !lastCheck.error && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          lastCheck.hasUpdate
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-emerald-600 text-white'
+                        }`}
+                      >
+                        {lastCheck.hasUpdate ? 'Update Tersedia' : 'Sudah Terbaru ✓'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {lastCheck?.checkedAt
+                      ? `Terakhir dicek: ${new Date(lastCheck.checkedAt).toLocaleString('id-ID')}`
+                      : 'Klik "Cek Update Sekarang" untuk memeriksa rilis terbaru'}
+                  </p>
                 </div>
               </div>
 

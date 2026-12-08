@@ -13,12 +13,13 @@ dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3001;
 const HOST = process.env.HOST?.trim();
-const { server, whatsapp, orchestrator, workspaceSync, db } = createApp();
+const { server, whatsapp, orchestrator, workspaceSync, updater, db } = createApp();
 
 const onListening = () => {
   const hostLabel = HOST || 'localhost';
-  console.log(`WA-Gemini server listening on http://${hostLabel}:${PORT}`);
+  console.log(`WA-Gemini server listening on http://${hostLabel}:${PORT} (v${updater.getPackageVersion()})`);
   workspaceSync.startAutoSyncScheduler();
+  updater.startAutoCheckScheduler();
   if (whatsapp.hasSavedAuth()) {
     whatsapp.connect().catch((err) => {
       console.error('Auto-reconnect WhatsApp failed:', err);
@@ -35,6 +36,7 @@ if (HOST) {
 const shutdown = async () => {
   orchestrator.clearAllTimers();
   workspaceSync.stopAutoSyncScheduler();
+  updater.stopAutoCheckScheduler();
   await whatsapp.shutdown();
   db.close();
   server.close(() => process.exit(0));

@@ -9,15 +9,20 @@ import {
   FileSpreadsheet,
   FileText,
   GripVertical,
+  HardDrive,
+  Link2,
   Loader2,
   Maximize2,
   Minimize2,
   Search,
   Sparkles,
+  StickyNote,
   Upload,
+  WrapText,
   X,
 } from 'lucide-react';
 import {
+  extractDroppedFiles,
   formatSheetRowsForChat,
   readDragPayload,
   setDragPayload,
@@ -27,11 +32,48 @@ import type { DocViewerData, SheetViewerData } from '../types';
 export type DocViewerEntry = DocViewerData & { previewUrl?: string };
 
 export interface ViewerOpenRequest {
-  source: 'local' | 'drive' | 'upload';
+  source: 'local' | 'drive' | 'upload' | 'google-url';
   pathOrId?: string;
+  url?: string;
   file?: File;
   name: string;
   mimeType?: string;
+}
+
+interface RecentGoogleLink {
+  url: string;
+  label: string;
+  kind: 'doc' | 'sheet';
+}
+
+const RECENT_GOOGLE_LINKS_KEY = 'wa_gemini_recent_google_urls';
+
+function loadRecentGoogleLinks(): RecentGoogleLink[] {
+  try {
+    const raw = localStorage.getItem(RECENT_GOOGLE_LINKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is RecentGoogleLink =>
+          Boolean(x && typeof x === 'object' && typeof (x as RecentGoogleLink).url === 'string'),
+      )
+      .slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentGoogleLink(entry: RecentGoogleLink): RecentGoogleLink[] {
+  const prev = loadRecentGoogleLinks().filter((x) => x.url !== entry.url);
+  const next = [entry, ...prev].slice(0, 5);
+  try {
+    localStorage.setItem(RECENT_GOOGLE_LINKS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
 }
 
 interface FileViewerStackProps {
@@ -52,6 +94,7 @@ interface FileViewerStackProps {
   loading: boolean;
   error: string | null;
   onOpenRequest: (req: ViewerOpenRequest) => Promise<void> | void;
+  onOpenDrivePanel?: () => void;
   onInsertToChat: (text: string, target?: 'reply' | 'directive') => void;
   onCopySuccess?: (label: string) => void;
 }
@@ -90,6 +133,7 @@ export function FileViewerStack({
   loading,
   error,
   onOpenRequest,
+  onOpenDrivePanel,
   onInsertToChat,
 }: FileViewerStackProps) {
   const [docSearch, setDocSearch] = useState('');
@@ -97,6 +141,19 @@ export function FileViewerStack({
   const [sheetSearch, setSheetSearch] = useState('');
   const [sheetTabIdx, setSheetTabIdx] = useState(0);
   const [selectedRowIndices, setSelectedRowIndices] = useState<number[]>([]);
+  const [wrapCells, setWrapCells] = useState(true);
+  const [inspectedCell, setInspectedCell] = useState<{
+    rowIdx: number;
+    colIdx: number;
+    header: string;
+    value: string;
+    note?: string;
+  } | null>(null);
+  const [showUrlBar, setShowUrlBar] = useState(false);
+  const [googleUrlInput, setGoogleUrlInput] = useState('');
+  const [recentGoogleLinks, setRecentGoogleLinks] = useState<RecentGoogleLink[]>(() =>
+    loadRecentGoogleLinks(),
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [dragOverViewer, setDragOverViewer] = useState(false);
   const [selectedWindowText, setSelectedWindowText] = useState('');
@@ -129,7 +186,34 @@ export function FileViewerStack({
     setSheetSearch('');
     setSheetTabIdx(0);
     setSelectedRowIndices([]);
+    setInspectedCell(null);
   }, [activeSheet?.name, activeSheet?.pathOrId]);
+
+  const handleOpenGoogleUrl = async (rawUrl?: string) => {
+    const clean = (rawUrl ?? googleUrlInput).trim();
+    if (!clean) return;
+    const guessedKind: 'doc' | 'sheet' = clean.includes('/document/d/') ? 'doc' : 'sheet';
+    const shortLabel =
+      clean.match(/\/d\/([a-zA-Z0-9_-]{6,})/)?.[1]?.slice(0, 10) || 'Google File';
+    setRecentGoogleLinks(
+      saveRecentGoogleLink({
+        url: clean,
+        label: guessedKind === 'sheet' ? `Sheet · ${shortLabel}` : `Doc · ${shortLabel}`,
+        kind: guessedKind,
+      }),
+    );
+    await onOpenRequest({
+      source: 'google-url',
+      url: clean,
+      name: guessedKind === 'sheet' ? 'Google Sheet' : 'Google Doc',
+      mimeType:
+        guessedKind === 'sheet'
+          ? 'application/vnd.google-apps.spreadsheet'
+          : 'application/vnd.google-apps.document',
+    });
+    setGoogleUrlInput('');
+    setShowUrlBar(false);
+  };
 
   const markCopied = async (key: string, text: string) => {
     try {
@@ -155,7 +239,7 @@ export function FileViewerStack({
     e.stopPropagation();
     setDragOverViewer(false);
 
-    const droppedFile = e.dataTransfer.files?.[0];
+    const droppedFile = extractDroppedFiles(e.dataTransfer)[0];
     if (droppedFile) {
       void onOpenRequest({
         source: 'upload',
@@ -238,11 +322,16 @@ export function FileViewerStack({
     <div
       onDragOver={(e) => {
         e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
         setDragOverViewer(true);
       }}
-      onDragLeave={() => setDragOverViewer(false)}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragOverViewer(false);
+        }
+      }}
       onDrop={handleDropIntoViewer}
-      className={`flex min-h-0 flex-col border-t border-slate-200 bg-white transition ${
+      className={`flex min-h-0 flex-col overflow-hidden border-t border-slate-200 bg-white transition ${
         dragOverViewer ? 'ring-2 ring-emerald-500 ring-inset' : ''
       } ${collapsed ? 'shrink-0' : 'flex-1'}`}
     >
@@ -312,6 +401,21 @@ export function FileViewerStack({
           />
           <button
             type="button"
+            onClick={() => {
+              setShowUrlBar((v) => !v);
+              if (collapsed) onToggleCollapse();
+            }}
+            title="Buka Google Sheets / Google Docs langsung dari Link (tanpa upload)"
+            className={`rounded p-1 transition ${
+              showUrlBar
+                ? 'bg-emerald-100 text-emerald-700'
+                : 'text-slate-500 hover:bg-slate-200 hover:text-slate-800'
+            }`}
+          >
+            <Link2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
             onClick={() => fileInputRef.current?.click()}
             title="Buka file dokumen / spreadsheet dari komputer ke Viewer"
             className="rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
@@ -349,6 +453,49 @@ export function FileViewerStack({
 
       {!collapsed && (
         <div className="flex min-h-0 flex-1 flex-col">
+          {showUrlBar && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleOpenGoogleUrl();
+              }}
+              className="space-y-1.5 border-b border-emerald-200 bg-emerald-50/70 px-2.5 py-2"
+            >
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="url"
+                  value={googleUrlInput}
+                  onChange={(e) => setGoogleUrlInput(e.target.value)}
+                  placeholder="Tempel link Google Sheets / Google Docs di sini..."
+                  className="min-w-0 flex-1 rounded-md border border-emerald-300 bg-white px-2 py-1 text-[11px] focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={loading || !googleUrlInput.trim()}
+                  className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  Buka
+                </button>
+              </div>
+              {recentGoogleLinks.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                  <span className="font-semibold text-emerald-800">Terakhir:</span>
+                  {recentGoogleLinks.map((item) => (
+                    <button
+                      key={item.url}
+                      type="button"
+                      onClick={() => void handleOpenGoogleUrl(item.url)}
+                      title={item.url}
+                      className="rounded border border-emerald-200 bg-white px-1.5 py-0.5 font-medium text-emerald-700 hover:bg-emerald-100"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </form>
+          )}
+
           {error && (
             <div className="mx-2 mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
               {error}
@@ -367,18 +514,51 @@ export function FileViewerStack({
                 <FileText className="mb-2 h-8 w-8 text-slate-300" />
                 <p className="font-semibold text-slate-600">Doc Viewer Siap</p>
                 <p className="mt-1 leading-relaxed text-[11px]">
-                  Klik tombol <strong>👁</strong> di sidebar Lokal/Google Drive, atau{' '}
-                  <strong>drag &amp; drop</strong> file <code>.pdf</code>, <code>.docx</code>,{' '}
-                  <code>.txt</code>, <code>.md</code>, atau Google Docs ke sini untuk menyalin
-                  jawabannya ke chat.
+                  Tempel link <strong>Google Docs</strong>, klik file di tab{' '}
+                  <strong>Lampiran → Google Drive / Lokal</strong>, atau drag &amp; drop{' '}
+                  <code>.pdf</code>, <code>.docx</code>, <code>.txt</code>, <code>.md</code> ke
+                  sini.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="mt-3 inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleOpenGoogleUrl();
+                  }}
+                  className="mt-3 flex w-full max-w-xs items-center gap-1"
                 >
-                  <Upload className="h-3 w-3" /> Pilih File Dokumen
-                </button>
+                  <input
+                    type="url"
+                    value={googleUrlInput}
+                    onChange={(e) => setGoogleUrlInput(e.target.value)}
+                    placeholder="Tempel link Google Docs..."
+                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-indigo-400 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={loading || !googleUrlInput.trim()}
+                    className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    Buka
+                  </button>
+                </form>
+                <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                  {onOpenDrivePanel && (
+                    <button
+                      type="button"
+                      onClick={onOpenDrivePanel}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      <HardDrive className="h-3 w-3" /> Pilih dari Google Drive
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                  >
+                    <Upload className="h-3 w-3" /> Dari Komputer
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="flex min-h-0 flex-1 flex-col">
@@ -639,20 +819,70 @@ export function FileViewerStack({
           !activeSheet ? (
             <div className="flex flex-1 flex-col items-center justify-center p-4 text-center text-xs text-slate-400">
               <FileSpreadsheet className="mb-2 h-8 w-8 text-slate-300" />
-              <p className="font-semibold text-slate-600">Sheet Viewer Siap</p>
+              <p className="font-semibold text-slate-600">Sheet Viewer Siap (Tanpa Upload)</p>
               <p className="mt-1 leading-relaxed text-[11px]">
-                Klik tombol <strong>👁</strong> di sidebar Lokal/Google Drive, atau{' '}
-                <strong>drag &amp; drop</strong> file <code>.xlsx</code>, <code>.xls</code>,{' '}
-                <code>.csv</code>, <code>.tsv</code>, atau Google Sheets ke sini untuk
-                menyalin/tarik data harga &amp; stok ke chat.
+                Tempel langsung <strong>Link Google Sheets</strong> di bawah, atau klik file di{' '}
+                <strong>Lampiran → Google Drive / Lokal</strong> — tanpa perlu download/upload
+                file!
               </p>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="mt-3 inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleOpenGoogleUrl();
+                }}
+                className="mt-3 flex w-full max-w-xs items-center gap-1"
               >
-                <Upload className="h-3 w-3" /> Pilih File Spreadsheet
-              </button>
+                <input
+                  type="url"
+                  value={googleUrlInput}
+                  onChange={(e) => setGoogleUrlInput(e.target.value)}
+                  placeholder="https://docs.google.com/spreadsheets/d/..."
+                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={loading || !googleUrlInput.trim()}
+                  className="shrink-0 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  Buka
+                </button>
+              </form>
+              {recentGoogleLinks.filter((l) => l.kind === 'sheet').length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-1 text-[10px]">
+                  <span className="text-slate-400">Link terakhir:</span>
+                  {recentGoogleLinks
+                    .filter((l) => l.kind === 'sheet')
+                    .map((item) => (
+                      <button
+                        key={item.url}
+                        type="button"
+                        onClick={() => void handleOpenGoogleUrl(item.url)}
+                        title={item.url}
+                        className="rounded border border-emerald-200 bg-emerald-50/70 px-1.5 py-0.5 font-medium text-emerald-700 hover:bg-emerald-100"
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                </div>
+              )}
+              <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                {onOpenDrivePanel && (
+                  <button
+                    type="button"
+                    onClick={onOpenDrivePanel}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                  >
+                    <HardDrive className="h-3 w-3" /> Pilih dari Google Drive
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  <Upload className="h-3 w-3" /> Dari Komputer
+                </button>
+              </div>
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
@@ -694,8 +924,8 @@ export function FileViewerStack({
                 ))}
               </div>
 
-              {/* Multi-worksheet Tabs */}
-              {activeSheet.sheets.length > 1 && (
+              {/* Worksheet Tabs (always show worksheet name for clarity) */}
+              {activeSheet.sheets.length > 0 && (
                 <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-100 bg-white px-2 py-1">
                   {activeSheet.sheets.map((ws, idx) => (
                     <button
@@ -739,6 +969,23 @@ export function FileViewerStack({
                       </button>
                     )}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setWrapCells((v) => !v)}
+                    title={
+                      wrapCells
+                        ? 'Tampilkan 1 baris ringkas'
+                        : 'Tampilkan teks penuh (multi-baris) agar mudah dibaca & dicopy'
+                    }
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-semibold transition ${
+                      wrapCells
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <WrapText className="h-3 w-3" />
+                    {wrapCells ? 'Wrap' : 'Ringkas'}
+                  </button>
                   <span className="shrink-0 text-[10px] text-slate-500">
                     {filteredSheetRows.length} baris
                   </span>
@@ -861,36 +1108,68 @@ export function FileViewerStack({
                             </td>
                             {currentWorksheet.headers.map((header, cIdx) => {
                               const cellVal = row[cIdx] ?? '';
+                              const cellNote = currentWorksheet.cellNotes?.[`${idx}:${cIdx}`];
                               const cellKey = `c-${idx}-${cIdx}`;
+                              const isInspected =
+                                inspectedCell?.rowIdx === idx && inspectedCell?.colIdx === cIdx;
                               return (
                                 <td
                                   key={cIdx}
-                                  draggable={Boolean(cellVal)}
-                                  onDragStart={(e) => {
-                                    if (!cellVal) return;
-                                    setDragPayload(
-                                      e.dataTransfer,
-                                      { kind: 'text-snippet', text: cellVal, label: header },
-                                      cellVal,
-                                    );
-                                  }}
                                   onClick={() => {
+                                    const activeSel = window.getSelection()?.toString() || '';
+                                    if (activeSel.trim()) return;
+                                    if (cellVal || cellNote) {
+                                      setInspectedCell({
+                                        rowIdx: idx,
+                                        colIdx: cIdx,
+                                        header,
+                                        value: cellVal,
+                                        note: cellNote,
+                                      });
+                                    }
+                                  }}
+                                  onDoubleClick={() => {
                                     if (cellVal) void markCopied(cellKey, cellVal);
                                   }}
-                                  title={
-                                    cellVal
-                                      ? `${header}: ${cellVal} (Klik untuk Copy atau Seret ke Chat)`
-                                      : ''
-                                  }
-                                  className={`max-w-[160px] cursor-pointer truncate border-l border-slate-100 px-2 py-1 select-text ${
-                                    copiedKey === cellKey
-                                      ? 'bg-emerald-100 font-semibold text-emerald-900'
-                                      : 'text-slate-700'
+                                  className={`align-top border-l border-slate-100 px-2 py-1.5 select-text ${
+                                    wrapCells
+                                      ? 'min-w-[110px] max-w-[260px] whitespace-pre-wrap break-words'
+                                      : 'max-w-[160px] truncate'
+                                  } ${
+                                    isInspected
+                                      ? 'bg-emerald-50 ring-1 ring-emerald-400 ring-inset'
+                                      : copiedKey === cellKey
+                                        ? 'bg-emerald-100 font-semibold text-emerald-900'
+                                        : 'text-slate-700'
                                   }`}
                                 >
-                                  {copiedKey === cellKey
-                                    ? '✓ Disalin'
-                                    : renderHighlightedText(cellVal, sheetSearch)}
+                                  <div className="flex items-start justify-between gap-1">
+                                    <span className="min-w-0 flex-1 select-text">
+                                      {copiedKey === cellKey
+                                        ? '✓ Disalin'
+                                        : renderHighlightedText(cellVal, sheetSearch)}
+                                    </span>
+                                    {cellNote && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setInspectedCell({
+                                            rowIdx: idx,
+                                            colIdx: cIdx,
+                                            header,
+                                            value: cellVal,
+                                            note: cellNote,
+                                          });
+                                        }}
+                                        title="Sel ini memiliki Note/Catatan — klik untuk baca & copy"
+                                        className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-800 hover:bg-amber-200"
+                                      >
+                                        <StickyNote className="h-2.5 w-2.5" />
+                                        Note
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                               );
                             })}
@@ -901,6 +1180,90 @@ export function FileViewerStack({
                   </table>
                 )}
               </div>
+
+              {/* Selectable Cell & Note Inspector Drawer (makes long cells & Google Sheet notes 100% copyable) */}
+              {inspectedCell && (
+                <div className="shrink-0 space-y-2 border-t border-emerald-200 bg-slate-50 p-2.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-bold text-slate-800">
+                      Detail Sel: {inspectedCell.header} (Baris {inspectedCell.rowIdx + 1})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setInspectedCell(null)}
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                      title="Tutup panel detail sel"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {inspectedCell.value && (
+                    <div className="space-y-1">
+                      <div className="max-h-24 overflow-y-auto rounded-lg border border-slate-200 bg-white p-2 whitespace-pre-wrap break-words text-slate-800 select-text">
+                        {inspectedCell.value}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void markCopied('inspected-val', inspectedCell.value)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          {copiedKey === 'inspected-val' ? (
+                            <Check className="h-3 w-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          {copiedKey === 'inspected-val' ? 'Disalin' : 'Copy Isi Sel'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onInsertToChat(inspectedCell.value, 'reply')}
+                          className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-700"
+                        >
+                          <ArrowDownLeft className="h-3 w-3" /> Ke Chat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onInsertToChat(inspectedCell.value, 'directive')}
+                          className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                        >
+                          <Sparkles className="h-3 w-3" /> AI
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {inspectedCell.note && (
+                    <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50/80 p-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-900">
+                          <StickyNote className="h-3 w-3" /> Catatan / Note Sel
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void markCopied('inspected-note', inspectedCell.note!)}
+                            className="inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                          >
+                            {copiedKey === 'inspected-note' ? '✓ Disalin' : 'Copy Note'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onInsertToChat(inspectedCell.note!, 'reply')}
+                            className="inline-flex items-center gap-1 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-700"
+                          >
+                            Note → Chat
+                          </button>
+                        </div>
+                      </div>
+                      <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-amber-950 select-text">
+                        {inspectedCell.note}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

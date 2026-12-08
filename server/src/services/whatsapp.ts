@@ -67,6 +67,142 @@ function isIgnoredChatJid(jid: string | null | undefined, ignoreGroups: boolean)
   return false;
 }
 
+export const MAX_NATIVE_WHATSAPP_VIDEO_BYTES = 50 * 1024 * 1024;
+
+export function resolveBaileysRemoteJid(msg: {
+  key?: { remoteJid?: string | null; fromMe?: boolean | null };
+  message?: Record<string, any> | null;
+}): string | null {
+  const rawRemote = msg.key?.remoteJid?.trim() || '';
+  const deviceDest =
+    typeof msg.message?.deviceSentMessage?.destinationJid === 'string'
+      ? msg.message.deviceSentMessage.destinationJid.trim()
+      : '';
+  if (msg.key?.fromMe && deviceDest && (!rawRemote || rawRemote === 'status@broadcast')) {
+    return deviceDest;
+  }
+  return rawRemote || deviceDest || null;
+}
+
+export function buildWhatsAppMediaPayload(input: {
+  buffer?: Buffer;
+  filePath?: string;
+  size?: number;
+  fileName: string;
+  mimeType: string;
+  caption?: string;
+}): Record<string, any> {
+  const mime = (input.mimeType || 'application/octet-stream').toLowerCase();
+  const lowerName = (input.fileName || '').toLowerCase();
+  const caption = input.caption?.trim() || undefined;
+  const byteSize = input.size ?? input.buffer?.byteLength ?? 0;
+
+  const isImage =
+    mime.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp)$/i.test(lowerName);
+  const isVideoFile =
+    mime.startsWith('video/') ||
+    /\.(mp4|m4v|mov|webm|3gp|mkv|avi|ogv)$/i.test(lowerName);
+  const isVideo = isVideoFile && byteSize <= MAX_NATIVE_WHATSAPP_VIDEO_BYTES;
+  const isAudio =
+    mime.startsWith('audio/') ||
+    /\.(mp3|ogg|oga|opus|m4a|wav|aac|flac)$/i.test(lowerName);
+
+  const mediaSource =
+    input.filePath && fs.existsSync(input.filePath)
+      ? { url: input.filePath }
+      : input.buffer!;
+
+  if (isImage) {
+    return {
+      image: mediaSource,
+      mimetype: mime.startsWith('image/') ? input.mimeType : 'image/jpeg',
+      caption,
+    };
+  }
+
+  if (isVideo) {
+    const normalizedVideoMime =
+      /\.(mp4|m4v|mov)$/i.test(lowerName) ||
+      mime === 'video/quicktime' ||
+      !mime.startsWith('video/')
+        ? 'video/mp4'
+        : input.mimeType;
+    return {
+      video: mediaSource,
+      mimetype: normalizedVideoMime,
+      fileName: input.fileName,
+      caption,
+    };
+  }
+
+  if (isAudio) {
+    return {
+      audio: mediaSource,
+      mimetype: mime.startsWith('audio/') ? input.mimeType : 'audio/mpeg',
+    };
+  }
+
+  return {
+    document: mediaSource,
+    mimetype: input.mimeType || 'application/octet-stream',
+    fileName: input.fileName,
+    caption,
+  };
+}
+
+export type BaileysProtocolAction =
+  | { kind: 'revoke'; targetWaMessageId: string }
+  | { kind: 'edit'; targetWaMessageId: string; newText: string };
+
+export function extractBaileysProtocolAction(msg: {
+  message?: Record<string, any> | null;
+}): BaileysProtocolAction | null {
+  let inner = msg.message as Record<string, any> | null | undefined;
+  if (!inner) return null;
+  for (let depth = 0; depth < 6 && inner; depth += 1) {
+    if (inner.protocolMessage) {
+      const proto = inner.protocolMessage as {
+        type?: number | string | null;
+        key?: { id?: string | null };
+        editedMessage?: Record<string, any> | null;
+      };
+      const targetId = proto.key?.id?.trim();
+      if (!targetId) return null;
+
+      if (proto.type === 0 || proto.type === 'REVOKE') {
+        return { kind: 'revoke', targetWaMessageId: targetId };
+      }
+
+      if (proto.type === 14 || proto.type === 'MESSAGE_EDIT') {
+        const edited = proto.editedMessage || {};
+        const newText = String(
+          edited.conversation ||
+            edited.extendedTextMessage?.text ||
+            edited.imageMessage?.caption ||
+            edited.videoMessage?.caption ||
+            edited.documentMessage?.caption ||
+            '',
+        ).trim();
+        if (!newText) return null;
+        return { kind: 'edit', targetWaMessageId: targetId, newText };
+      }
+      return null;
+    }
+
+    if (inner.deviceSentMessage?.message) {
+      inner = inner.deviceSentMessage.message;
+    } else if (inner.ephemeralMessage?.message) {
+      inner = inner.ephemeralMessage.message;
+    } else if (inner.editedMessage?.message) {
+      inner = inner.editedMessage.message;
+    } else {
+      break;
+    }
+  }
+  return null;
+}
+
 export function extractBaileysMessageSummary(msg: {
   key?: { remoteJid?: string | null; id?: string | null; fromMe?: boolean | null };
   pushName?: string | null;
@@ -81,10 +217,25 @@ export function extractBaileysMessageSummary(msg: {
 } | null {
   let inner = msg.message as Record<string, any> | null | undefined;
   if (!inner) return null;
-  if (inner.ephemeralMessage?.message) inner = inner.ephemeralMessage.message;
-  if (inner?.viewOnceMessage?.message) inner = inner.viewOnceMessage.message;
-  if (inner?.viewOnceMessageV2?.message) inner = inner.viewOnceMessageV2.message;
-  if (inner?.documentWithCaptionMessage?.message) inner = inner.documentWithCaptionMessage.message;
+  for (let depth = 0; depth < 6 && inner; depth += 1) {
+    if (inner.deviceSentMessage?.message) {
+      inner = inner.deviceSentMessage.message;
+    } else if (inner.ephemeralMessage?.message) {
+      inner = inner.ephemeralMessage.message;
+    } else if (inner.viewOnceMessage?.message) {
+      inner = inner.viewOnceMessage.message;
+    } else if (inner.viewOnceMessageV2?.message) {
+      inner = inner.viewOnceMessageV2.message;
+    } else if (inner.viewOnceMessageV2Extension?.message) {
+      inner = inner.viewOnceMessageV2Extension.message;
+    } else if (inner.documentWithCaptionMessage?.message) {
+      inner = inner.documentWithCaptionMessage.message;
+    } else if (inner.editedMessage?.message) {
+      inner = inner.editedMessage.message;
+    } else {
+      break;
+    }
+  }
   if (!inner) return null;
 
   const timestamp = toMillisTimestamp(msg.messageTimestamp) || Date.now();
@@ -293,6 +444,8 @@ export interface WhatsAppMessageHandlers {
       mediaLocalPath?: string | null;
     },
   ) => void;
+  onExternalMessageEdit?: (jid: string, targetWaMessageId: string, newText: string) => void;
+  onExternalMessageRevoke?: (jid: string, targetWaMessageId: string) => void;
 }
 
 export class WhatsAppService implements WhatsAppGatewayInterface {
@@ -583,40 +736,63 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       if (this.sock !== sock) return;
-      if (type === 'append') {
-        this.ingestHistorySyncPayload({ messages, isLatest: true });
-        return;
-      }
-      if (type !== 'notify') return;
       const settings = this.repo.getSettings();
       const ignoreGroups = settings.ignore_groups !== 'false';
 
-      for (const msg of messages) {
-        const jid = msg.key.remoteJid;
-        if (!jid || jid === 'status@broadcast') continue;
-        if (ignoreGroups && jid.endsWith('@g.us')) continue;
+      const processRealtimeMessage = async (msg: any) => {
+        const jid = resolveBaileysRemoteJid(msg);
+        if (!jid || isIgnoredChatJid(jid, ignoreGroups)) return;
+
+        const waMessageId = msg.key?.id || null;
+
+        // Handle 2-way protocol actions (Edit & Delete/Revoke) before normal message summary
+        const protocolAction = extractBaileysProtocolAction(msg);
+        if (protocolAction) {
+          if (waMessageId && this.sentBySystemIds.has(waMessageId)) {
+            this.sentBySystemIds.delete(waMessageId);
+            return;
+          }
+          if (protocolAction.kind === 'edit') {
+            this.handlers?.onExternalMessageEdit?.(
+              jid,
+              protocolAction.targetWaMessageId,
+              protocolAction.newText,
+            );
+          } else if (protocolAction.kind === 'revoke') {
+            this.handlers?.onExternalMessageRevoke?.(jid, protocolAction.targetWaMessageId);
+          }
+          return;
+        }
 
         const summary = extractBaileysMessageSummary(msg);
-        if (!summary || !summary.content.trim()) continue;
+        if (!summary || !summary.content.trim()) return;
 
-        const waMessageId = msg.key.id || null;
+        // Check self-sent & duplicate BEFORE downloading media (prevents double-downloading sent videos!)
+        if (msg.key?.fromMe) {
+          if (waMessageId && this.sentBySystemIds.has(waMessageId)) {
+            this.sentBySystemIds.delete(waMessageId);
+            return;
+          }
+          if (waMessageId && this.repo.hasMessageWithWaId(waMessageId)) {
+            return;
+          }
+        } else if (waMessageId && this.repo.hasMessageWithWaId(waMessageId)) {
+          return;
+        }
+
         let mediaLocalPath: string | null = null;
         if (summary.mediaType) {
           mediaLocalPath = await this.downloadAndSaveWaMedia(msg, summary);
         }
 
-        if (msg.key.fromMe) {
-          if (waMessageId && this.sentBySystemIds.has(waMessageId)) {
-            this.sentBySystemIds.delete(waMessageId);
-            continue;
-          }
+        if (msg.key?.fromMe) {
           this.handlers?.onHumanEchoMessage(jid, waMessageId, summary.content.trim(), {
             mediaType: summary.mediaType,
             mediaName: summary.mediaName,
             mediaMime: summary.mediaMime,
             mediaLocalPath,
           });
-          continue;
+          return;
         }
 
         const linked = isLidJid(jid) ? this.repo.resolveLinkedPhoneByLid(jid) : null;
@@ -639,6 +815,58 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
           mediaMime: summary.mediaMime,
           mediaLocalPath,
         });
+      };
+
+      if (type === 'append') {
+        const now = Date.now();
+        const historical: any[] = [];
+        for (const msg of messages) {
+          const ts = toMillisTimestamp(msg.messageTimestamp) || now;
+          const isRecentFromMe = Boolean(msg.key?.fromMe) && now - ts < 5 * 60 * 1000;
+          if (isRecentFromMe) {
+            await processRealtimeMessage(msg);
+          } else {
+            historical.push(msg);
+          }
+        }
+        if (historical.length > 0) {
+          this.ingestHistorySyncPayload({ messages: historical, isLatest: true });
+        }
+        return;
+      }
+
+      if (type !== 'notify') return;
+
+      for (const msg of messages) {
+        await processRealtimeMessage(msg);
+      }
+    });
+
+    sock.ev.on('messages.update', (updates) => {
+      if (this.sock !== sock) return;
+      const settings = this.repo.getSettings();
+      const ignoreGroups = settings.ignore_groups !== 'false';
+      for (const entry of updates) {
+        const jid = entry.key?.remoteJid?.trim();
+        const targetId = entry.key?.id?.trim();
+        if (!jid || !targetId || isIgnoredChatJid(jid, ignoreGroups)) continue;
+        const stubType = (entry.update as { messageStubType?: number } | undefined)?.messageStubType;
+        if (stubType === 1) {
+          this.handlers?.onExternalMessageRevoke?.(jid, targetId);
+          continue;
+        }
+        const protoAction = extractBaileysProtocolAction({
+          message: (entry.update as { message?: Record<string, any> | null } | undefined)?.message,
+        });
+        if (protoAction?.kind === 'edit') {
+          this.handlers?.onExternalMessageEdit?.(
+            jid,
+            protoAction.targetWaMessageId,
+            protoAction.newText,
+          );
+        } else if (protoAction?.kind === 'revoke') {
+          this.handlers?.onExternalMessageRevoke?.(jid, protoAction.targetWaMessageId);
+        }
       }
     });
   }
@@ -908,7 +1136,9 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
   async sendMediaMessage(
     jid: string,
     input: {
-      buffer: Buffer;
+      buffer?: Buffer;
+      filePath?: string;
+      size?: number;
       fileName: string;
       mimeType: string;
       caption?: string;
@@ -922,31 +1152,56 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
       throw new Error('WhatsApp belum terhubung. Silakan scan QR di menu Tautkan WhatsApp.');
     }
 
-    const mime = (input.mimeType || 'application/octet-stream').toLowerCase();
-    const caption = input.caption?.trim() || undefined;
-    const isImage = mime.startsWith('image/');
-    const isVideo = mime.startsWith('video/') && input.buffer.byteLength <= 16 * 1024 * 1024;
-    const isAudio = mime.startsWith('audio/');
-
-    const payload = isImage
-      ? { image: input.buffer, mimetype: input.mimeType, caption }
-      : isVideo
-        ? { video: input.buffer, mimetype: input.mimeType, caption }
-        : isAudio
-          ? { audio: input.buffer, mimetype: input.mimeType }
-          : {
-              document: input.buffer,
-              mimetype: input.mimeType || 'application/octet-stream',
-              fileName: input.fileName,
-              caption,
-            };
-
-    const sent = await this.sock.sendMessage(jid, payload);
+    const payload = buildWhatsAppMediaPayload(input);
+    const sent = await this.sock.sendMessage(jid, payload as any);
     const waId = sent?.key?.id || null;
     if (waId) {
       this.sentBySystemIds.add(waId);
     }
     return waId;
+  }
+
+  async editMessage(jid: string, waMessageId: string, newText: string): Promise<string | null> {
+    if (jid.endsWith('@sim.local')) {
+      return waMessageId;
+    }
+    if (!this.sock || this.state.status !== 'connected') {
+      throw new Error('WhatsApp belum terhubung. Silakan scan QR di menu Tautkan WhatsApp.');
+    }
+    const sent = await this.sock.sendMessage(jid, {
+      text: newText,
+      edit: {
+        remoteJid: jid,
+        fromMe: true,
+        id: waMessageId,
+      },
+    });
+    const protocolId = sent?.key?.id || null;
+    if (protocolId) {
+      this.sentBySystemIds.add(protocolId);
+    }
+    return protocolId;
+  }
+
+  async revokeMessage(jid: string, waMessageId: string): Promise<string | null> {
+    if (jid.endsWith('@sim.local')) {
+      return waMessageId;
+    }
+    if (!this.sock || this.state.status !== 'connected') {
+      throw new Error('WhatsApp belum terhubung. Silakan scan QR di menu Tautkan WhatsApp.');
+    }
+    const sent = await this.sock.sendMessage(jid, {
+      delete: {
+        remoteJid: jid,
+        fromMe: true,
+        id: waMessageId,
+      },
+    });
+    const protocolId = sent?.key?.id || null;
+    if (protocolId) {
+      this.sentBySystemIds.add(protocolId);
+    }
+    return protocolId;
   }
 
   private ingestWaContacts(

@@ -149,6 +149,7 @@ export const USER_GUIDES: Record<NavTab, MenuGuide> = {
         steps: [
           'Klik tombol "Sync Nama" di header Antrean Chat CS (atau di menu Leads CRM / Kontak WA) untuk menarik nama kontak WA, peta @lid ↔ +62, serta profil bisnis ke daftar user di kiri.',
           'Di dalam dialog chat tengah, semua gelembung pesan tampil anonim menggunakan label "Customer" dan "Customer Service".',
+          'Arahkan kursor ke gelembung pesan untuk **Edit pesan teks keluar** (batas 15 menit WhatsApp, otomatis tampil label `(diedit)`) atau **Hapus pesan** (pilih **Hapus untuk Semua Orang** untuk menarik di WhatsApp pelanggan, atau **Hapus di WA-Gemini Saja**). Edit & hapus dari WhatsApp Web juga tersinkron otomatis 2-arah.',
           'Gambar/stiker, video, voice note/audio, serta PDF/dokumen dalam dialog chat bisa langsung di-preview, di-play, dizoom, dibuka ke Doc/Sheet Viewer, atau diunduh.',
           'Pilih mode di header chat: AUTO, HYBRID, atau MANUAL; klik "Tandai Selesai" untuk memindahkannya ke Sudah Direspon.',
         ],
@@ -666,7 +667,7 @@ export const USER_GUIDES: Record<NavTab, MenuGuide> = {
           'Install `WA-Gemini-Setup-<versi>-x64.exe` (atau jalankan `WA-Gemini-Portable-<versi>-x64.exe` tanpa install). Jika SmartScreen muncul, klik **More info → Run anyway**.',
           'Jika saat startup port default `3001` terpakai atau server lambat merespons, jendela splash otomatis menawarkan **rekomendasi port kosong** serta **Form Intervensi URL / Port** (untuk menjalankan di port lokal lain atau mengarahkan UI desktop ke alamat server LAN kantor).',
           'Saat aplikasi berjalan di background (atau ditutup ke `X`), klik kanan ikon **WA-Gemini di Windows System Tray** → pilih **"Ganti URL / Port Server..."** kapan saja tanpa edit file konfigurasi.',
-          'Untuk update versi: buka tab **"Cek Update Repo" → "Cek Update Sekarang"** → klik **"Download & Install Update (.exe)"**. Database & sesi WA di `%APPDATA%\\WA-Gemini\\data` otomatis ter-backup dan tetap aman.',
+          'Untuk melihat versi terpasang & update: lihat pil versi (`vX.Y.Z`) di header maupun kotak **Versi Aplikasi** di Sidebar kiri bawah, atau klik tombol mini **"Cek"**. Saat ada versi baru, banner notifikasi update otomatis muncul di bagian atas layar — klik **"Lihat & Update"** → **"Download & Install Update (.exe)"**. Database & sesi WA di `%APPDATA%\\WA-Gemini\\data` otomatis ter-backup dan tetap aman.',
         ],
         result:
           'Tim CS bisa menginstal, mengatasi bentrok port secara visual, mengganti server via System Tray, dan update ke versi baru tanpa bantuan teknisi/CMD.',

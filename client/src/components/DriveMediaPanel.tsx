@@ -234,8 +234,6 @@ export function DriveMediaPanel({
     status?.mediaFolderId === browseData?.folder?.id;
 
   const selectedFileBytes = Number(selectedFile?.size || 0);
-  const videoAsDocNotice =
-    selectedFile?.mediaType === 'video' && selectedFileBytes > 16 * 1024 * 1024;
   const fileTooBig = selectedFileBytes > 50 * 1024 * 1024;
 
   if (!loading && status && !status.authReady) {
@@ -282,7 +280,7 @@ export function DriveMediaPanel({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Default Media Folder Banner */}
       <div className="border-b border-slate-100 bg-slate-50/70 px-3 py-2">
         <div className="flex items-center justify-between gap-2">
@@ -646,11 +644,6 @@ export function DriveMediaPanel({
             </button>
           </div>
 
-          {videoAsDocNotice && (
-            <p className="text-[11px] text-amber-700">
-              Video &gt; 16 MB akan dikirim otomatis sebagai lampiran Dokumen WhatsApp.
-            </p>
-          )}
           {fileTooBig && (
             <p className="text-[11px] font-medium text-rose-600">
               Ukuran file melebihi batas 50 MB dan tidak bisa dikirim langsung.

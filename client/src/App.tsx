@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
+import { ArrowUpCircle, X } from 'lucide-react';
 import { api } from './lib/api';
 import { getSocket } from './lib/socket';
 import type {
   DashboardSummary,
   HistorySyncStatus,
   MaskedSettings,
+  UpdaterStatus,
   WhatsAppStatus,
 } from './types';
 import { Sidebar, type NavTab } from './components/Sidebar';
@@ -31,7 +33,19 @@ export function App() {
     lastError: null,
   });
   const [settings, setSettings] = useState<MaskedSettings | null>(null);
-  const [hasAppUpdate, setHasAppUpdate] = useState(false);
+  const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
+  const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
+  const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem('wa_gemini_dismissed_update') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [guideSubTab, setGuideSubTab] = useState<'checklist' | 'gdrive' | 'updater' | 'windows'>(
+    'checklist',
+  );
+  const [guideSubTabNonce, setGuideSubTabNonce] = useState(0);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [guideOpen, setGuideOpen] = useState<boolean>(() => {
     try {
@@ -43,6 +57,12 @@ export function App() {
   const [guideTab, setGuideTab] = useState<NavTab>('dashboard');
   const [guideTopicId, setGuideTopicId] = useState<string | null>(null);
   const [guideFocusNonce, setGuideFocusNonce] = useState(0);
+
+  const hasAppUpdate = Boolean(updaterStatus?.lastCheck?.hasUpdate);
+  const updateTargetKey =
+    updaterStatus?.lastCheck?.latestVersion ||
+    updaterStatus?.lastCheck?.remoteShortCommit ||
+    (hasAppUpdate ? 'available' : '');
 
   const handleSetGuideOpen = (next: boolean) => {
     setGuideOpen(next);
@@ -57,6 +77,38 @@ export function App() {
     setActiveTab(tab);
     setGuideTab(tab);
     setGuideTopicId(null);
+  };
+
+  const handleOpenUpdatePage = useCallback(() => {
+    setGuideSubTab('updater');
+    setGuideSubTabNonce((n) => n + 1);
+    setActiveTab('guide');
+    setGuideTab('guide');
+    setGuideTopicId(null);
+  }, []);
+
+  const handleQuickCheckUpdate = useCallback(async () => {
+    if (checkingAppUpdate) return;
+    setCheckingAppUpdate(true);
+    try {
+      await api.checkRepoUpdate();
+      const latest = await api.getUpdaterStatus();
+      setUpdaterStatus(latest);
+    } catch {
+      // silent fallback; detailed error is visible on Setup & Update page
+    } finally {
+      setCheckingAppUpdate(false);
+    }
+  }, [checkingAppUpdate]);
+
+  const handleDismissUpdateBanner = () => {
+    if (!updateTargetKey) return;
+    setDismissedUpdateKey(updateTargetKey);
+    try {
+      sessionStorage.setItem('wa_gemini_dismissed_update', updateTargetKey);
+    } catch {
+      // ignore storage errors
+    }
   };
 
   const handleOpenGuide = useCallback((tab: NavTab, topicId?: string) => {
@@ -77,10 +129,36 @@ export function App() {
       setSummary(sum);
       setWaStatus(wa);
       setSettings(set.settings);
-      setHasAppUpdate(Boolean(upd?.lastCheck?.hasUpdate));
+      if (upd) setUpdaterStatus(upd);
     } catch {
       // ignore transient startup poll errors
     }
+  }, []);
+
+  useEffect(() => {
+    const version = updaterStatus?.local.packageVersion;
+    const latestVer = updaterStatus?.lastCheck?.latestVersion;
+    if (version) {
+      document.title = hasAppUpdate
+        ? `WA-Gemini v${version} • Update ${latestVer ? `v${latestVer}` : 'Tersedia'}`
+        : `WA-Gemini v${version} — AI Sales & Supervisor`;
+    } else {
+      document.title = 'WA-Gemini — AI Sales & Supervisor';
+    }
+  }, [updaterStatus, hasAppUpdate]);
+
+  useEffect(() => {
+    const preventStrayFileDrop = (e: DragEvent) => {
+      if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('dragover', preventStrayFileDrop);
+    window.addEventListener('drop', preventStrayFileDrop);
+    return () => {
+      window.removeEventListener('dragover', preventStrayFileDrop);
+      window.removeEventListener('drop', preventStrayFileDrop);
+    };
   }, []);
 
   useEffect(() => {
@@ -90,6 +168,10 @@ export function App() {
     const bump = () => {
       setRefreshSignal((n) => n + 1);
       api.getDashboardSummary().then(setSummary).catch(() => {});
+    };
+
+    const onUpdaterStatus = (next: UpdaterStatus) => {
+      setUpdaterStatus(next);
     };
 
     socket.on('wa:status', (status: WhatsAppStatus) => setWaStatus(status));
@@ -111,12 +193,15 @@ export function App() {
     };
     socket.on('wa:history_sync', onHistorySync);
     socket.on('message:new', bump);
+    socket.on('message:updated', bump);
+    socket.on('message:deleted', bump);
     socket.on('chat:updated', bump);
     socket.on('draft:new', bump);
     socket.on('contacts:updated', bump);
     socket.on('tags:updated', bump);
     socket.on('knowledge:updated', bump);
     socket.on('gdrive:updated', bump);
+    socket.on('updater:status', onUpdaterStatus);
 
     return () => {
       socket.off('wa:status');
@@ -124,12 +209,15 @@ export function App() {
       socket.off('wa:connected');
       socket.off('wa:history_sync', onHistorySync);
       socket.off('message:new', bump);
+      socket.off('message:updated', bump);
+      socket.off('message:deleted', bump);
       socket.off('chat:updated', bump);
       socket.off('draft:new', bump);
       socket.off('contacts:updated', bump);
       socket.off('tags:updated', bump);
       socket.off('knowledge:updated', bump);
       socket.off('gdrive:updated', bump);
+      socket.off('updater:status', onUpdaterStatus);
     };
   }, [refreshGlobal]);
 
@@ -145,6 +233,9 @@ export function App() {
     setSettings(res.settings);
   };
 
+  const showUpdateBanner =
+    hasAppUpdate && activeTab !== 'guide' && dismissedUpdateKey !== updateTargetKey;
+
   return (
     <GuideProvider openGuide={handleOpenGuide} closeGuide={() => handleSetGuideOpen(false)}>
       <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-900">
@@ -153,67 +244,111 @@ export function App() {
           onSelectTab={handleSelectNavTab}
           unansweredCount={summary?.kpis.unansweredCount || 0}
           hasAppUpdate={hasAppUpdate}
+          updaterStatus={updaterStatus}
+          checkingUpdate={checkingAppUpdate}
+          onQuickCheckUpdate={handleQuickCheckUpdate}
+          onOpenUpdatePage={handleOpenUpdatePage}
           waStatus={waStatus}
           settings={settings}
           onToggleAiMaster={handleToggleAiMaster}
         />
 
-        <main className="min-w-0 flex-1 overflow-hidden">
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              summary={summary}
-              waStatus={waStatus}
-              onOpenChat={handleOpenChat}
-              onNavigate={handleSelectNavTab}
-            />
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {showUpdateBanner && updaterStatus?.lastCheck && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-950">
+              <div className="flex min-w-0 items-center gap-2">
+                <ArrowUpCircle className="h-4 w-4 shrink-0 text-indigo-600" />
+                <span className="font-semibold">
+                  Update WA-Gemini tersedia:{' '}
+                  {updaterStatus.lastCheck.latestVersion
+                    ? `v${updaterStatus.local.packageVersion} → v${updaterStatus.lastCheck.latestVersion}`
+                    : `${updaterStatus.lastCheck.behindBy} pembaruan baru (${updaterStatus.lastCheck.remoteShortCommit})`}
+                </span>
+                {updaterStatus.lastCheck.remoteMessage && (
+                  <span className="hidden truncate text-indigo-700 md:inline">
+                    — {updaterStatus.lastCheck.remoteMessage}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleOpenUpdatePage}
+                  className="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                >
+                  Lihat &amp; Update
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDismissUpdateBanner}
+                  title="Tutup sementara"
+                  className="rounded-lg p-1 text-indigo-600 hover:bg-indigo-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
           )}
-          {activeTab === 'inbox' && (
-            <InboxView
-              selectedJid={selectedJid}
-              onSelectJid={setSelectedJid}
-              refreshSignal={refreshSignal}
-              waStatus={waStatus}
-              onSamplesChanged={() => setRefreshSignal((n) => n + 1)}
-              onOpenSetup={() => handleSelectNavTab('guide')}
-            />
-          )}
-          {activeTab === 'trainer' && <PersonaTrainerView />}
-          {activeTab === 'leads' && (
-            <LeadsView
-              onOpenChat={handleOpenChat}
-              waStatus={waStatus}
-              refreshSignal={refreshSignal}
-            />
-          )}
-          {activeTab === 'contacts' && (
-            <ContactsView
-              onOpenChat={handleOpenChat}
-              refreshSignal={refreshSignal}
-              waStatus={waStatus}
-            />
-          )}
-          {activeTab === 'knowledge' && <KnowledgeView refreshSignal={refreshSignal} />}
-          {activeTab === 'whatsapp' && (
-            <WhatsAppConnectView
-              waStatus={waStatus}
-              onStatusChange={setWaStatus}
-              onOpenChat={handleOpenChat}
-              onOpenInbox={() => handleSelectNavTab('inbox')}
-            />
-          )}
-          {activeTab === 'settings' && (
-            <SettingsView settings={settings} onSettingsUpdated={setSettings} />
-          )}
-          {activeTab === 'guide' && (
-            <SetupGuideView
-              summary={summary}
-              waStatus={waStatus}
-              settings={settings}
-              onNavigate={handleSelectNavTab}
-              onSettingsChanged={refreshGlobal}
-              onUpdateStatusChanged={(hasUpd) => setHasAppUpdate(hasUpd)}
-            />
-          )}
+
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {activeTab === 'dashboard' && (
+              <DashboardView
+                summary={summary}
+                waStatus={waStatus}
+                onOpenChat={handleOpenChat}
+                onNavigate={handleSelectNavTab}
+              />
+            )}
+            {activeTab === 'inbox' && (
+              <InboxView
+                selectedJid={selectedJid}
+                onSelectJid={setSelectedJid}
+                refreshSignal={refreshSignal}
+                waStatus={waStatus}
+                onSamplesChanged={() => setRefreshSignal((n) => n + 1)}
+                onOpenSetup={() => handleSelectNavTab('guide')}
+              />
+            )}
+            {activeTab === 'trainer' && <PersonaTrainerView />}
+            {activeTab === 'leads' && (
+              <LeadsView
+                onOpenChat={handleOpenChat}
+                waStatus={waStatus}
+                refreshSignal={refreshSignal}
+              />
+            )}
+            {activeTab === 'contacts' && (
+              <ContactsView
+                onOpenChat={handleOpenChat}
+                refreshSignal={refreshSignal}
+                waStatus={waStatus}
+              />
+            )}
+            {activeTab === 'knowledge' && <KnowledgeView refreshSignal={refreshSignal} />}
+            {activeTab === 'whatsapp' && (
+              <WhatsAppConnectView
+                waStatus={waStatus}
+                onStatusChange={setWaStatus}
+                onOpenChat={handleOpenChat}
+                onOpenInbox={() => handleSelectNavTab('inbox')}
+              />
+            )}
+            {activeTab === 'settings' && (
+              <SettingsView settings={settings} onSettingsUpdated={setSettings} />
+            )}
+            {activeTab === 'guide' && (
+              <SetupGuideView
+                summary={summary}
+                waStatus={waStatus}
+                settings={settings}
+                initialSubTab={guideSubTab}
+                subTabNonce={guideSubTabNonce}
+                onNavigate={handleSelectNavTab}
+                onSettingsChanged={refreshGlobal}
+                onUpdaterStatusChanged={(next) => setUpdaterStatus(next)}
+              />
+            )}
+          </div>
         </main>
 
         <UserGuideDrawer

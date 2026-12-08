@@ -348,8 +348,7 @@ export class LocalFilesService {
     };
   }
 
-  readFileForSend(filePath: string): {
-    buffer: Buffer;
+  statFileForSend(filePath: string): {
     fileName: string;
     mimeType: string;
     mediaType: MediaType;
@@ -376,7 +375,6 @@ export class LocalFilesService {
       throw new LocalFileHttpError(400, 'Ukuran file melebihi batas 50 MB untuk dikirim via WhatsApp.');
     }
 
-    const buffer = fs.readFileSync(resolved);
     const fileName = path.basename(resolved);
     const mimeType = detectLocalMimeType(fileName);
     const mediaType = classifyMediaType(mimeType, fileName);
@@ -384,12 +382,27 @@ export class LocalFilesService {
     this.rememberDirectory(path.dirname(resolved));
 
     return {
-      buffer,
       fileName,
       mimeType,
       mediaType,
       resolvedPath: resolved,
       size: stat.size,
+    };
+  }
+
+  readFileForSend(filePath: string): {
+    buffer: Buffer;
+    fileName: string;
+    mimeType: string;
+    mediaType: MediaType;
+    resolvedPath: string;
+    size: number;
+  } {
+    const info = this.statFileForSend(filePath);
+    const buffer = fs.readFileSync(info.resolvedPath);
+    return {
+      buffer,
+      ...info,
     };
   }
 
@@ -498,6 +511,15 @@ export class LocalFilesService {
     const safeName = path.basename(fileName || 'attachment').replace(/[^a-zA-Z0-9._-]+/g, '_');
     const destPath = path.join(sentMediaDir, `${randomUUID()}-${safeName}`);
     fs.writeFileSync(destPath, buffer);
+    return destPath;
+  }
+
+  async saveChatMediaCopyAsync(fileName: string, buffer: Buffer): Promise<string> {
+    const sentMediaDir = path.join(resolveDataDir(), 'sent-media');
+    await fs.promises.mkdir(sentMediaDir, { recursive: true });
+    const safeName = path.basename(fileName || 'attachment').replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const destPath = path.join(sentMediaDir, `${randomUUID()}-${safeName}`);
+    await fs.promises.writeFile(destPath, buffer);
     return destPath;
   }
 

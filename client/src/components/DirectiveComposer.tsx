@@ -14,7 +14,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { detectViewerTab, readDragPayload } from '../lib/dnd';
+import { detectViewerTab, extractDroppedFiles, readDragPayload } from '../lib/dnd';
 import type { CustomMemeItem, DraftMessage, RagSourceRef } from '../types';
 import { EmojiMemePicker } from './EmojiMemePicker';
 import { GuideHelpButton } from './GuideHelpButton';
@@ -77,7 +77,16 @@ function getAttachmentPreviewSrc(item: PendingAttachmentItem): string | null {
   return `/api/gdrive/files/${encodeURIComponent(item.fileId)}/media`;
 }
 
+export interface UploadSendProgress {
+  fileName: string;
+  index: number;
+  total: number;
+  percent: number;
+  stage: 'uploading' | 'delivering';
+}
+
 interface DirectiveComposerProps {
+  conversationJid?: string;
   pendingDraft: DraftMessage | null;
   onGenerateDirective: (directive: string) => Promise<DraftMessage>;
   onSend: (payload: {
@@ -95,7 +104,14 @@ interface DirectiveComposerProps {
   onClearPendingAttachments?: () => void;
   onSendPendingAttachments?: (items: PendingAttachmentItem[], caption: string) => Promise<void>;
   onExtractAttachmentText?: (item: PendingAttachmentItem) => Promise<void>;
+  onDropHandled?: () => void;
+  uploadProgress?: UploadSendProgress | null;
   insertTextSignal?: { text: string; target: 'reply' | 'directive'; nonce: number } | null;
+}
+
+function isFailedAiDraftContent(text?: string | null): boolean {
+  const clean = (text || '').trim();
+  return !clean || clean.startsWith('[Gagal panggil AI:');
 }
 
 const QUICK_CHIPS = [
@@ -107,6 +123,7 @@ const QUICK_CHIPS = [
 ];
 
 export function DirectiveComposer({
+  conversationJid,
   pendingDraft,
   onGenerateDirective,
   onSend,
@@ -118,6 +135,8 @@ export function DirectiveComposer({
   onClearPendingAttachments,
   onSendPendingAttachments,
   onExtractAttachmentText,
+  onDropHandled,
+  uploadProgress = null,
   insertTextSignal = null,
 }: DirectiveComposerProps) {
   const [directive, setDirective] = useState('');
@@ -134,10 +153,21 @@ export function DirectiveComposer({
   const directiveRef = useRef<HTMLInputElement | null>(null);
   const pickerWrapperRef = useRef<HTMLDivElement | null>(null);
 
+  // Reset composer state cleanly when switching to a different conversation
   useEffect(() => {
-    setActiveDraft(pendingDraft);
-    if (pendingDraft?.content) {
+    setMessageText('');
+    setDirective('');
+    setError(null);
+    setActiveDraft(null);
+    setShowEmojiPicker(false);
+  }, [conversationJid]);
+
+  useEffect(() => {
+    if (pendingDraft && !isFailedAiDraftContent(pendingDraft.content)) {
+      setActiveDraft(pendingDraft);
       setMessageText(pendingDraft.content);
+    } else {
+      setActiveDraft(null);
     }
   }, [pendingDraft]);
 
@@ -206,6 +236,13 @@ export function DirectiveComposer({
     setError(null);
     try {
       const draft = await onGenerateDirective(dir);
+      if (isFailedAiDraftContent(draft.content)) {
+        setError(
+          draft.escalation_reason ||
+            'AI tidak dapat dihubungi saat ini. Cek Pengaturan AI atau tulis balasan langsung secara manual.',
+        );
+        return;
+      }
       setActiveDraft(draft);
       setMessageText(draft.content);
       if (customDirective) setDirective(customDirective);
@@ -296,8 +333,9 @@ export function DirectiveComposer({
     e.preventDefault();
     e.stopPropagation();
     setDropZoneTarget(null);
+    onDropHandled?.();
 
-    const osFiles = Array.from(e.dataTransfer.files || []);
+    const osFiles = extractDroppedFiles(e.dataTransfer);
     if (osFiles.length > 0 && onAddPendingAttachments) {
       stageOsFiles(osFiles);
       return;
@@ -377,7 +415,36 @@ export function DirectiveComposer({
       )}
 
       {error && (
-        <div className="mb-2 rounded-lg bg-rose-50 px-3 py-1.5 text-xs text-rose-700">{error}</div>
+        <div className="mb-2 flex items-start justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
+          <span className="min-w-0 flex-1">{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            title="Tutup pesan error"
+            className="shrink-0 rounded p-0.5 text-rose-500 hover:bg-rose-100 hover:text-rose-800"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {uploadProgress && (
+        <div className="mb-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+          <div className="mb-1 flex items-center justify-between gap-2 font-semibold">
+            <span className="truncate">
+              {uploadProgress.stage === 'uploading'
+                ? `Mengunggah (${uploadProgress.index}/${uploadProgress.total}): ${uploadProgress.fileName}`
+                : `Mengirim ke WhatsApp (${uploadProgress.index}/${uploadProgress.total}): ${uploadProgress.fileName}`}
+            </span>
+            <span className="shrink-0 text-[11px]">{uploadProgress.percent}%</span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-emerald-200">
+            <div
+              className="h-full rounded-full bg-emerald-600 transition-all duration-150"
+              style={{ width: `${Math.max(5, uploadProgress.percent)}%` }}
+            />
+          </div>
+        </div>
       )}
 
       {/* Pending Dropped / Staged Multi-File Attachment Tray */}
@@ -494,6 +561,7 @@ export function DirectiveComposer({
       <div
         onDragOver={(e) => {
           e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
           setDropZoneTarget('directive');
         }}
         onDragLeave={() => setDropZoneTarget((curr) => (curr === 'directive' ? null : curr))}
@@ -564,6 +632,7 @@ export function DirectiveComposer({
       <div
         onDragOver={(e) => {
           e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
           setDropZoneTarget('reply');
         }}
         onDragLeave={() => setDropZoneTarget((curr) => (curr === 'reply' ? null : curr))}

@@ -63,6 +63,23 @@ export function readDragPayload(dt: DataTransfer): DragPayload | null {
   return null;
 }
 
+export function extractDroppedFiles(dt: DataTransfer | null | undefined): File[] {
+  if (!dt) return [];
+  const fromFiles = Array.from(dt.files || []).filter((f): f is File => Boolean(f));
+  if (fromFiles.length > 0) return fromFiles;
+
+  const fromItems: File[] = [];
+  if (dt.items && dt.items.length > 0) {
+    for (const item of Array.from(dt.items)) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) fromItems.push(f);
+      }
+    }
+  }
+  return fromItems;
+}
+
 export function hasSupportedDragData(dt: DataTransfer): boolean {
   const types = Array.from(dt.types || []);
   return (

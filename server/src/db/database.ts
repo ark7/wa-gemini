@@ -281,6 +281,11 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       db.exec(`ALTER TABLE messages ADD COLUMN ${col} TEXT`);
     }
   }
+  for (const col of ['edited_at', 'deleted_at']) {
+    if (!existingMsgCols.has(col)) {
+      db.exec(`ALTER TABLE messages ADD COLUMN ${col} INTEGER`);
+    }
+  }
 
   // Deduplicate any historical wa_message_id collisions before creating unique partial index
   try {

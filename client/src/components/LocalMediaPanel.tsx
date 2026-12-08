@@ -298,9 +298,7 @@ export function LocalMediaPanel({ selectedJid, onMediaSent, onOpenInViewer }: Lo
   };
 
   const activeName = stagedUpload?.file.name || selectedFile?.name || '';
-  const activeType = stagedUpload?.mediaType || selectedFile?.mediaType;
   const activeSize = stagedUpload?.file.size ?? selectedFile?.size ?? 0;
-  const videoAsDocNotice = activeType === 'video' && activeSize > 16 * 1024 * 1024;
   const fileTooBig = activeSize > 50 * 1024 * 1024;
   const isCurrentPinned =
     Boolean(browseData?.pinnedDir) && browseData?.pinnedDir === browseData?.currentPath;
@@ -322,8 +320,10 @@ export function LocalMediaPanel({ selectedJid, onMediaSent, onOpenInViewer }: Lo
           stagePickedFile(dropped);
         }
       }}
-      className={`relative flex min-h-0 flex-1 flex-col ${dragOver ? 'ring-2 ring-emerald-500 ring-inset' : ''}`}
+      className={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${dragOver ? 'ring-2 ring-emerald-500 ring-inset' : ''}`}
     >
+      {/* Scrollable Browser Controls + Folder/File List (never overflows into bottom Viewer) */}
+      <div className="min-h-0 flex-1 overflow-y-auto">
       {/* Active Last Folder Banner */}
       <div className="border-b border-slate-100 bg-slate-50/80 px-3 py-2">
         <div className="flex items-center justify-between gap-2">
@@ -551,7 +551,7 @@ export function LocalMediaPanel({ selectedJid, onMediaSent, onOpenInViewer }: Lo
       )}
 
       {/* Folder & File List */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+      <div className="px-3 py-2">
         {loading && !browseData ? (
           <div className="flex flex-col items-center justify-center py-10 text-xs text-slate-400">
             <Loader2 className="mb-2 h-5 w-5 animate-spin" />
@@ -675,6 +675,7 @@ export function LocalMediaPanel({ selectedJid, onMediaSent, onOpenInViewer }: Lo
           </div>
         )}
       </div>
+      </div>
 
       {/* Selected File Action Bar */}
       {(selectedFile || stagedUpload) && selectedJid && (
@@ -717,11 +718,6 @@ export function LocalMediaPanel({ selectedJid, onMediaSent, onOpenInViewer }: Lo
             </button>
           </div>
 
-          {videoAsDocNotice && (
-            <p className="rounded bg-amber-50 px-2 py-1 text-[10px] text-amber-800">
-              Video di atas 16 MB akan dikirim sebagai Dokumen WhatsApp.
-            </p>
-          )}
           {fileTooBig && (
             <p className="rounded bg-rose-50 px-2 py-1 text-[10px] text-rose-700">
               Ukuran melebihi batas 50 MB WhatsApp.

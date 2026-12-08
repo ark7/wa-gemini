@@ -2,20 +2,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 import { createApp } from '../app.js';
 import {
   classifyViewerKind,
   parseCsvRows,
   parseFileForViewer,
+  parseGoogleUrl,
 } from '../services/fileViewer.js';
-import { extractBaileysMessageSummary } from '../services/whatsapp.js';
+import {
+  buildWhatsAppMediaPayload,
+  extractBaileysMessageSummary,
+  resolveBaileysRemoteJid,
+} from '../services/whatsapp.js';
 
 describe('File Viewer (Doc & Sheet), Local Media Range Streaming, Sync Nama & WA Media Extraction', () => {
   const prevDataDir = process.env.WA_GEMINI_DATA_DIR;
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     if (prevDataDir === undefined) {
       delete process.env.WA_GEMINI_DATA_DIR;
     } else {
@@ -281,6 +287,207 @@ describe('File Viewer (Doc & Sheet), Local Media Range Streaming, Sync Nama & WA
     } finally {
       ctx.orchestrator.clearAllTimers();
       ctx.db.close();
+    }
+  });
+
+  it('opens public Google Sheets via URL without upload and extracts copyable Sheet cellNotes (#1 & #2)', async () => {
+    expect(
+      parseGoogleUrl('https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit#gid=12345'),
+    ).toMatchObject({
+      kind: 'sheet',
+      fileId: '1AbCdEfGhIjKlMnOpQrStUvWxYz',
+      gid: '12345',
+    });
+    expect(
+      parseGoogleUrl('https://docs.google.com/document/d/1DocIdExample123456/edit'),
+    ).toMatchObject({
+      kind: 'doc',
+      fileId: '1DocIdExample123456',
+    });
+    expect(parseGoogleUrl('https://example.com/not-google')).toBeNull();
+
+    // Build an XLSX workbook with cell comments/notes (Google Sheets Notes)
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['Produk', 'Harga'],
+      ['Paket Pro', 'Rp 599.000'],
+    ]);
+    ws['B2'].c = [{ a: 'Admin', t: 'Catatan promo khusus reseller bulan ini' }];
+    XLSX.utils.book_append_sheet(wb, ws, 'Pricelist');
+    const xlsxBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array(xlsxBuf), {
+          status: 200,
+          headers: {
+            'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'content-disposition': 'attachment; filename="Daftar Harga 2026.xlsx"',
+          },
+        }),
+      )
+      .mockResolvedValue(
+        new Response('<html><title>Sign in</title>accounts.google.com/ServiceLogin</html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const ctx = createApp({ dbPath: ':memory:' });
+    try {
+      const openRes = await request(ctx.app)
+        .post('/api/gdrive/open-url')
+        .send({ url: 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit#gid=0' })
+        .expect(200);
+
+      expect(openRes.body.kind).toBe('sheet');
+      expect(openRes.body.name).toBe('Daftar Harga 2026');
+      expect(openRes.body.sheets[0].headers).toEqual(['Produk', 'Harga']);
+      expect(openRes.body.sheets[0].rows[0]).toEqual(['Paket Pro', 'Rp 599.000']);
+      expect(openRes.body.sheets[0].cellNotes?.['0:1']).toContain(
+        'Catatan promo khusus reseller bulan ini',
+      );
+
+      const privateRes = await request(ctx.app)
+        .post('/api/gdrive/open-url')
+        .send({ url: 'https://docs.google.com/spreadsheets/d/1PrivateSheetId99999/edit' })
+        .expect(400);
+      expect(privateRes.body.error).toContain('Private');
+    } finally {
+      ctx.orchestrator.clearAllTimers();
+      ctx.db.close();
+    }
+  });
+
+  it('sends >16MB testimonial videos as native WhatsApp video (not document), cleans failed AI drafts, and syncs WA Web echoes (#4, #5, #6, #7)', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-gemini-feedback-'));
+    const videoFile = path.join(tmpRoot, 'video-testimoni-hd.mov');
+    fs.writeFileSync(videoFile, Buffer.from('fake-video-bytes'));
+
+    // #4 & #5: 25 MB .mov testimonial video MUST be sent as native video/mp4 streaming from disk
+    const videoPayload = buildWhatsAppMediaPayload({
+      filePath: videoFile,
+      size: 25 * 1024 * 1024,
+      fileName: 'video-testimoni-hd.mov',
+      mimeType: 'video/quicktime',
+      caption: 'Testimoni pelanggan',
+    });
+    expect(videoPayload.video).toEqual({ url: videoFile });
+    expect(videoPayload.document).toBeUndefined();
+    expect(videoPayload.mimetype).toBe('video/mp4');
+    expect(videoPayload.caption).toBe('Testimoni pelanggan');
+
+    // #7: Unwrap deviceSentMessage from WA Web / companion phone
+    const waWebEchoMsg = {
+      key: { remoteJid: 'status@broadcast', id: 'WAWEB-ECHO-1', fromMe: true },
+      message: {
+        deviceSentMessage: {
+          destinationJid: '628555111222@s.whatsapp.net',
+          message: {
+            ephemeralMessage: {
+              message: {
+                extendedTextMessage: { text: 'Halo kak, ini dibalas dari WA Web!' },
+              },
+            },
+          },
+        },
+      },
+      messageTimestamp: Math.floor(Date.now() / 1000),
+    };
+    expect(resolveBaileysRemoteJid(waWebEchoMsg)).toBe('628555111222@s.whatsapp.net');
+    expect(extractBaileysMessageSummary(waWebEchoMsg)?.content).toBe(
+      'Halo kak, ini dibalas dari WA Web!',
+    );
+
+    // #6 & #7 end-to-end with Orchestrator + Repository
+    const failingLlm = {
+      generateSalesReplyAndClassify: async () => ({
+        reply: '',
+        confidence: 0,
+        needsHumanEscalation: true,
+        escalationReason: 'Gateway AI (9Router) belum aktif di http://localhost:20128/v1.',
+        leadStage: 'new' as const,
+        suggestedTags: [],
+        extractedInfo: { interest: '', budget: '', summary: '' },
+      }),
+      trainPersonaFromSamples: async () => {
+        throw new Error('not used');
+      },
+      testConnection: async () => ({
+        ok: false,
+        provider: 'ninerouter' as const,
+        model: 'combostrike',
+        latencyMs: 1,
+        message: 'offline',
+      }),
+      fetchNineRouterModels: async () => [],
+    };
+
+    const ctx = createApp({ dbPath: ':memory:', llmService: failingLlm });
+    try {
+      // Conversation stored under @lid while WA Web echoes under @s.whatsapp.net
+      ctx.repo.upsertConversationOnIncoming({
+        jid: '88776655@lid',
+        phone: '628555111222',
+        name: 'Kak Sari',
+        messageText: 'Halo kak mau tanya paket',
+        timestamp: Date.now(),
+        defaultAiMode: 'hybrid',
+      });
+      ctx.repo.linkWaIdentity('88776655@lid', '628555111222@s.whatsapp.net');
+
+      // Legacy failed AI draft in DB should be auto-discarded on read (#6)
+      ctx.repo.createDraft({
+        conversation_jid: '88776655@lid',
+        content:
+          '[Gagal panggil AI: fetch failed] Draft manual sesuai arahan: Ajak customer konfirmasi order',
+      });
+      expect(ctx.repo.getLatestPendingDraft('88776655@lid')).toBeNull();
+
+      // Failing Mixing Directive must throw cleanly without polluting pending drafts (#6)
+      await expect(
+        ctx.orchestrator.generateDirectiveDraft('88776655@lid', 'Dorong closing'),
+      ).rejects.toThrow(/9Router/i);
+      expect(ctx.repo.getLatestPendingDraft('88776655@lid')).toBeNull();
+
+      // Valid pending draft gets discarded when human replies from WA Web (#7)
+      ctx.repo.createDraft({
+        conversation_jid: '88776655@lid',
+        content: 'Draft AI sebelumnya',
+      });
+      ctx.orchestrator.handleExternalHumanEcho(
+        '628555111222@s.whatsapp.net',
+        'WAWEB-ECHO-1',
+        'Halo kak, ini dibalas dari WA Web!',
+      );
+      // Dedup duplicate WA Web echo
+      ctx.orchestrator.handleExternalHumanEcho(
+        '628555111222@s.whatsapp.net',
+        'WAWEB-ECHO-1',
+        'Halo kak, ini dibalas dari WA Web!',
+      );
+
+      const msgs = ctx.repo.listMessages('88776655@lid');
+      const webReplies = msgs.filter((m) => m.wa_message_id === 'WAWEB-ECHO-1');
+      expect(webReplies).toHaveLength(1);
+      expect(webReplies[0].sender).toBe('supervisor');
+      expect(ctx.repo.getLatestPendingDraft('88776655@lid')).toBeNull();
+
+      // Outbound WA Web message to brand new chat auto-creates conversation (#7)
+      ctx.orchestrator.handleExternalHumanEcho(
+        '628999000111@s.whatsapp.net',
+        'WAWEB-NEW-1',
+        'Halo pak, follow up penawaran kemarin',
+      );
+      const createdConv = ctx.repo.getConversation('628999000111@s.whatsapp.net');
+      expect(createdConv).not.toBeNull();
+      expect(createdConv?.is_unanswered).toBe(0);
+    } finally {
+      ctx.orchestrator.clearAllTimers();
+      ctx.db.close();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

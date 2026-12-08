@@ -60,7 +60,23 @@
       margin: 0;
       font-size: 20px;
       font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
     }
+    .version-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #ecfdf5;
+      color: #047857;
+      border: 1px solid #a7f3d0;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .version-pill.hidden { display: none; }
     .status-row {
       margin-top: 8px;
       display: flex;
@@ -288,7 +304,10 @@
   <div class="card">
     <div class="header">
       <div class="badge">W</div>
-      <h1>WA-Gemini</h1>
+      <h1>
+        <span>WA-Gemini</span>
+        <span id="appVersionPill" class="version-pill hidden"></span>
+      </h1>
       <div class="status-row">
         <div id="spinner" class="spinner"></div>
         <span id="statusText">Menyiapkan server & koneksi WhatsApp AI Sales...</span>
@@ -371,6 +390,12 @@
 
     function renderState(state) {
       if (!state) return;
+      const versionPill = document.getElementById('appVersionPill');
+      if (versionPill && state.appVersion) {
+        versionPill.textContent = 'v' + state.appVersion;
+        versionPill.classList.remove('hidden');
+        document.title = 'WA-Gemini v' + state.appVersion + ' — Menyiapkan Server';
+      }
       if (state.serverUrl) {
         currentUrl = state.serverUrl;
         activeUrlText.textContent = state.serverUrl;

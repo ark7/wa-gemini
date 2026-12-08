@@ -63,6 +63,12 @@ export function createApp(options: CreateAppOptions = {}) {
     onHumanEchoMessage: (jid, waMessageId, text, media) => {
       orchestrator.handleExternalHumanEcho(jid, waMessageId, text, media);
     },
+    onExternalMessageEdit: (jid, targetWaMessageId, newText) => {
+      orchestrator.handleExternalMessageEdit(jid, targetWaMessageId, newText);
+    },
+    onExternalMessageRevoke: (jid, targetWaMessageId) => {
+      orchestrator.handleExternalMessageRevoke(jid, targetWaMessageId);
+    },
   });
 
   const app = express();
@@ -86,7 +92,11 @@ export function createApp(options: CreateAppOptions = {}) {
   );
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, whatsapp: whatsapp.getStatus().status });
+    res.json({
+      ok: true,
+      version: updater.getPackageVersion(),
+      whatsapp: whatsapp.getStatus().status,
+    });
   });
 
   app.use('/api/whatsapp', createWhatsappRouter(whatsapp, orchestrator));

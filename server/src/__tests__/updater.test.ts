@@ -298,4 +298,52 @@ describe('Repository & Windows Desktop Updater Service', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('exposes package version in /api/health, emits updater:status on check, and manages auto-check scheduler', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-gemini-health-ver-'));
+    fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({ version: '1.3.3' }));
+    process.env.WA_GEMINI_APP_MODE = 'desktop';
+    process.env.WA_GEMINI_DESKTOP_VARIANT = 'nsis';
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          tag_name: 'v1.4.0',
+          name: 'Release v1.4.0',
+          body: 'Auto-check test release',
+          html_url: 'https://github.com/ark7/wa-gemini/releases/tag/v1.4.0',
+          assets: [],
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const ctx = createApp({ dbPath: ':memory:', projectRoot: tmpRoot });
+    const emitSpy = vi.spyOn(ctx.io, 'emit');
+    try {
+      const healthRes = await request(ctx.app).get('/api/health').expect(200);
+      expect(healthRes.body.ok).toBe(true);
+      expect(healthRes.body.version).toBe('1.3.3');
+
+      const check = await ctx.updater.checkForUpdates({ silent: true });
+      expect(check.hasUpdate).toBe(true);
+      expect(check.latestVersion).toBe('1.4.0');
+      expect(emitSpy).toHaveBeenCalledWith(
+        'updater:status',
+        expect.objectContaining({
+          local: expect.objectContaining({ packageVersion: '1.3.3' }),
+          lastCheck: expect.objectContaining({ hasUpdate: true, latestVersion: '1.4.0' }),
+        }),
+      );
+
+      ctx.updater.startAutoCheckScheduler(60_000, 60_000);
+      ctx.updater.stopAutoCheckScheduler();
+    } finally {
+      ctx.updater.stopAutoCheckScheduler();
+      ctx.orchestrator.clearAllTimers();
+      ctx.db.close();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

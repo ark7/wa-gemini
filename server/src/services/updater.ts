@@ -121,6 +121,8 @@ export class UpdaterService {
   private lastCheck: UpdateCheckResult | null = null;
   private isUpdating = false;
   private io: SocketServer | null = null;
+  private autoCheckTimeout: NodeJS.Timeout | null = null;
+  private autoCheckInterval: NodeJS.Timeout | null = null;
   private progress: UpdaterProgress = {
     stage: 'idle',
     percent: 0,
@@ -138,6 +140,42 @@ export class UpdaterService {
     this.io = io;
   }
 
+  private async emitStatusSnapshot() {
+    if (!this.io) return;
+    try {
+      const snapshot = await this.getStatus();
+      this.io.emit('updater:status', snapshot);
+    } catch {
+      // ignore transient socket emit errors
+    }
+  }
+
+  startAutoCheckScheduler(
+    initialDelayMs = 8_000,
+    intervalMs = 6 * 60 * 60 * 1000,
+  ) {
+    this.stopAutoCheckScheduler();
+    const runSilentCheck = () => {
+      if (this.isUpdating) return;
+      this.checkForUpdates({ silent: true }).catch(() => {});
+    };
+    this.autoCheckTimeout = setTimeout(runSilentCheck, initialDelayMs);
+    this.autoCheckTimeout.unref?.();
+    this.autoCheckInterval = setInterval(runSilentCheck, intervalMs);
+    this.autoCheckInterval.unref?.();
+  }
+
+  stopAutoCheckScheduler() {
+    if (this.autoCheckTimeout) {
+      clearTimeout(this.autoCheckTimeout);
+      this.autoCheckTimeout = null;
+    }
+    if (this.autoCheckInterval) {
+      clearInterval(this.autoCheckInterval);
+      this.autoCheckInterval = null;
+    }
+  }
+
   private setProgress(patch: Partial<UpdaterProgress>) {
     this.progress = { ...this.progress, ...patch };
     this.io?.emit('updater:progress', this.progress);
@@ -147,7 +185,7 @@ export class UpdaterService {
     return path.join(this.projectRoot, '.wa-gemini-version.json');
   }
 
-  private getPackageVersion(): string {
+  getPackageVersion(): string {
     try {
       const pkg = JSON.parse(
         fs.readFileSync(path.join(this.projectRoot, 'package.json'), 'utf8'),
@@ -325,7 +363,8 @@ export class UpdaterService {
     };
   }
 
-  async checkForUpdates(): Promise<UpdateCheckResult> {
+  async checkForUpdates(options?: { silent?: boolean }): Promise<UpdateCheckResult> {
+    const silent = Boolean(options?.silent);
     const settings = this.repo.getSettings();
     const branch = settings.repo_branch?.trim() || 'main';
     const { token } = this.resolveUpdateToken();
@@ -347,13 +386,15 @@ export class UpdaterService {
       headers.Authorization = `Bearer ${token}`;
     }
 
-    this.setProgress({
-      stage: 'checking',
-      percent: 0,
-      downloadedBytes: 0,
-      totalBytes: 0,
-      message: 'Memeriksa rilis terbaru di GitHub...',
-    });
+    if (!silent) {
+      this.setProgress({
+        stage: 'checking',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: 'Memeriksa rilis terbaru di GitHub...',
+      });
+    }
 
     // Windows Desktop (.exe): check GitHub Releases instead of raw git commits/tarballs
     if (local.appMode === 'desktop-nsis' || local.appMode === 'desktop-portable') {
@@ -389,8 +430,13 @@ export class UpdaterService {
           changelog: [],
           error: hint,
         };
-        this.lastCheck = failedResult;
-        this.setProgress({ stage: 'error', message: hint });
+        if (!silent || !this.lastCheck) {
+          this.lastCheck = failedResult;
+        }
+        if (!silent) {
+          this.setProgress({ stage: 'error', message: hint });
+        }
+        await this.emitStatusSnapshot();
         return failedResult;
       }
 
@@ -437,7 +483,10 @@ export class UpdaterService {
         changelog: [],
       };
       this.lastCheck = result;
-      this.setProgress({ stage: 'idle', message: '' });
+      if (!silent) {
+        this.setProgress({ stage: 'idle', message: '' });
+      }
+      await this.emitStatusSnapshot();
       return result;
     }
 
@@ -533,8 +582,13 @@ export class UpdaterService {
         changelog: [],
         error: hint,
       };
-      this.lastCheck = failedResult;
-      this.setProgress({ stage: 'error', message: hint });
+      if (!silent || !this.lastCheck) {
+        this.lastCheck = failedResult;
+      }
+      if (!silent) {
+        this.setProgress({ stage: 'error', message: hint });
+      }
+      await this.emitStatusSnapshot();
       return failedResult;
     }
 
@@ -558,7 +612,10 @@ export class UpdaterService {
       changelog,
     };
     this.lastCheck = result;
-    this.setProgress({ stage: 'idle', message: '' });
+    if (!silent) {
+      this.setProgress({ stage: 'idle', message: '' });
+    }
+    await this.emitStatusSnapshot();
     return result;
   }
 

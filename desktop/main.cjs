@@ -34,11 +34,14 @@ let logStream = null;
 let bootstrapRunId = 0;
 let triedFallbackThisLoad = false;
 
+const APP_VERSION = app.getVersion();
+
 let activeServer = parseServerUrl(DEFAULT_SERVER_URL);
 const recentLogs = [];
 
 let bootstrapState = {
   phase: 'starting',
+  appVersion: APP_VERSION,
   message: 'Menyiapkan server & koneksi WhatsApp AI Sales...',
   error: '',
   serverUrl: activeServer.url,
@@ -88,6 +91,7 @@ function broadcastBootstrapState(patch) {
   bootstrapState = {
     ...bootstrapState,
     ...patch,
+    appVersion: APP_VERSION,
     serverUrl: activeServer.url,
     logs: [...recentLogs],
   };
@@ -297,7 +301,7 @@ function createMainWindow() {
     height: 860,
     minWidth: 1024,
     minHeight: 680,
-    title: 'WA-Gemini - AI Sales & Supervisor',
+    title: `WA-Gemini v${APP_VERSION} - AI Sales & Supervisor`,
     icon: getAppIcon(),
     autoHideMenuBar: true,
     webPreferences: {
@@ -360,6 +364,11 @@ function createMainWindow() {
 function refreshTrayMenu() {
   if (!tray) return;
   const contextMenu = Menu.buildFromTemplate([
+    {
+      label: `WA-Gemini v${APP_VERSION}`,
+      enabled: false,
+    },
+    { type: 'separator' },
     {
       label: 'Buka Jendela WA-Gemini',
       click: () => {
@@ -426,7 +435,7 @@ function createTray() {
   if (!icon) return;
 
   tray = new Tray(icon);
-  tray.setToolTip('WA-Gemini - WhatsApp AI Sales & Supervisor');
+  tray.setToolTip(`WA-Gemini v${APP_VERSION} - WhatsApp AI Sales & Supervisor`);
   refreshTrayMenu();
 
   tray.on('double-click', () => {

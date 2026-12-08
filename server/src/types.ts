@@ -87,6 +87,8 @@ export interface ChatMessage {
   media_mime?: string | null;
   media_drive_id?: string | null;
   media_local_path?: string | null;
+  edited_at?: number | null;
+  deleted_at?: number | null;
   created_at: number;
 }
 
@@ -413,6 +415,7 @@ export interface SheetViewerTab {
   rows: string[][];
   totalRows: number;
   truncated: boolean;
+  cellNotes?: Record<string, string>;
 }
 
 export interface SheetViewerData {

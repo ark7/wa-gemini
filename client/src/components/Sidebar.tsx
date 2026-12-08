@@ -1,18 +1,22 @@
 import {
+  ArrowUpCircle,
   BarChart3,
   BookOpen,
   BookUser,
   Bot,
+  CheckCircle2,
   HelpCircle,
+  Loader2,
   MessageSquare,
   Power,
   QrCode,
+  RefreshCw,
   Settings,
   Sparkles,
   Users,
 } from 'lucide-react';
 import { formatIndonesianPhone } from '../lib/phone';
-import type { MaskedSettings, WhatsAppStatus } from '../types';
+import type { MaskedSettings, UpdaterStatus, WhatsAppStatus } from '../types';
 
 export type NavTab =
   | 'dashboard'
@@ -30,9 +34,22 @@ interface SidebarProps {
   onSelectTab: (tab: NavTab) => void;
   unansweredCount: number;
   hasAppUpdate?: boolean;
+  updaterStatus?: UpdaterStatus | null;
+  checkingUpdate?: boolean;
+  onQuickCheckUpdate?: () => void;
+  onOpenUpdatePage?: () => void;
   waStatus: WhatsAppStatus;
   settings: MaskedSettings | null;
   onToggleAiMaster: () => void;
+}
+
+function formatCheckedAgo(ts?: number): string {
+  if (!ts) return '';
+  const diff = Math.max(0, Date.now() - ts);
+  if (diff < 60_000) return 'Dicek baru saja';
+  if (diff < 3_600_000) return `Dicek ${Math.floor(diff / 60_000)}m lalu`;
+  if (diff < 86_400_000) return `Dicek ${Math.floor(diff / 3_600_000)}j lalu`;
+  return `Dicek ${new Date(ts).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })}`;
 }
 
 export function Sidebar({
@@ -40,10 +57,27 @@ export function Sidebar({
   onSelectTab,
   unansweredCount,
   hasAppUpdate,
+  updaterStatus,
+  checkingUpdate = false,
+  onQuickCheckUpdate,
+  onOpenUpdatePage,
   waStatus,
   settings,
   onToggleAiMaster,
 }: SidebarProps) {
+  const pkgVersion = updaterStatus?.local.packageVersion || null;
+  const shortCommit = updaterStatus?.local.localShortCommit || null;
+  const lastCheck = updaterStatus?.lastCheck || null;
+  const latestVersion = lastCheck?.latestVersion || null;
+  const appModeLabel =
+    updaterStatus?.local.appMode === 'desktop-nsis'
+      ? 'Desktop'
+      : updaterStatus?.local.appMode === 'desktop-portable'
+        ? 'Portable'
+        : updaterStatus?.local.appMode === 'git'
+          ? 'Dev'
+          : 'Source';
+
   const navItems: Array<{
     id: NavTab;
     label: string;
@@ -63,7 +97,7 @@ export function Sidebar({
       id: 'guide',
       label: 'Setup & Update',
       icon: HelpCircle,
-      badgeText: hasAppUpdate ? 'Update' : undefined,
+      badgeText: hasAppUpdate ? (latestVersion ? `v${latestVersion}` : 'Update') : undefined,
     },
   ];
 
@@ -90,16 +124,38 @@ export function Sidebar({
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
       <div className="flex items-center gap-3 border-b border-slate-200 px-5 py-4">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
           <Bot className="h-5 w-5" />
         </div>
-        <div>
-          <h1 className="text-base font-bold tracking-tight text-slate-900">WA-Gemini</h1>
-          <p className="text-xs text-slate-500">AI Sales & Supervisor</p>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <h1 className="truncate text-base font-bold tracking-tight text-slate-900">
+              WA-Gemini
+            </h1>
+            {pkgVersion && (
+              <button
+                type="button"
+                onClick={() => (onOpenUpdatePage ? onOpenUpdatePage() : onSelectTab('guide'))}
+                title={
+                  hasAppUpdate
+                    ? `Update tersedia${latestVersion ? ` (v${latestVersion})` : ''}! Klik untuk buka halaman Update.`
+                    : `WA-Gemini v${pkgVersion}${shortCommit ? ` (${shortCommit})` : ''} — Klik untuk cek update`
+                }
+                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold transition ${
+                  hasAppUpdate
+                    ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                    : 'bg-slate-100 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700'
+                }`}
+              >
+                v{pkgVersion}
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-slate-500">AI Sales &amp; Supervisor</p>
         </div>
       </div>
 
-      <nav className="flex-1 space-y-1 p-3">
+      <nav className="flex-1 space-y-1 overflow-y-auto p-3">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -217,6 +273,65 @@ export function Sidebar({
                   : 'Belum Setup'}
               </span>
             </div>
+          </div>
+
+          <div className="mt-2 border-t border-slate-200 pt-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-slate-500">Versi Aplikasi</span>
+              {hasAppUpdate ? (
+                <button
+                  type="button"
+                  onClick={() => (onOpenUpdatePage ? onOpenUpdatePage() : onSelectTab('guide'))}
+                  className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-indigo-700"
+                >
+                  <ArrowUpCircle className="h-3 w-3" />
+                  {latestVersion ? `Update v${latestVersion}` : `+${lastCheck?.behindBy || 1} Update`}
+                </button>
+              ) : lastCheck && !lastCheck.error ? (
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Terbaru
+                </span>
+              ) : (
+                <span className="text-[10px] font-medium text-slate-400">{appModeLabel}</span>
+              )}
+            </div>
+            <div className="mt-1 flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => (onOpenUpdatePage ? onOpenUpdatePage() : onSelectTab('guide'))}
+                title="Buka halaman Cek & Download Update"
+                className="min-w-0 truncate text-left font-semibold text-slate-700 hover:text-emerald-700"
+              >
+                {pkgVersion ? `v${pkgVersion}` : 'Memuat...'}
+                {shortCommit ? (
+                  <span className="ml-1 font-mono text-[10px] font-normal text-slate-400">
+                    ({shortCommit})
+                  </span>
+                ) : null}
+              </button>
+              {onQuickCheckUpdate && (
+                <button
+                  type="button"
+                  onClick={() => onQuickCheckUpdate()}
+                  disabled={checkingUpdate}
+                  title="Cek pembaruan sekarang"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-50"
+                >
+                  {checkingUpdate ? (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-2.5 w-2.5" />
+                  )}
+                  Cek
+                </button>
+              )}
+            </div>
+            {lastCheck?.checkedAt && (
+              <p className="mt-0.5 text-[10px] text-slate-400">
+                {formatCheckedAgo(lastCheck.checkedAt)} · {appModeLabel}
+              </p>
+            )}
           </div>
         </div>
       </div>

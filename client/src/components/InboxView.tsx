@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowUpDown,
+  Ban,
   Bot,
   Check,
   CheckCheck,
@@ -22,17 +23,19 @@ import {
   MessageSquare,
   Music,
   Paperclip,
+  Pencil,
   RefreshCw,
   Search,
   Sparkles,
   Tag as TagIcon,
+  Trash2,
   User,
   UserCheck,
   UserPlus,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { detectViewerTab, readDragPayload } from '../lib/dnd';
+import { detectViewerTab, extractDroppedFiles, readDragPayload } from '../lib/dnd';
 import {
   formatConversationDisplayName,
   formatIndonesianPhone,
@@ -55,7 +58,11 @@ import type {
   Tag,
   WhatsAppStatus,
 } from '../types';
-import { DirectiveComposer, type PendingAttachmentItem } from './DirectiveComposer';
+import {
+  DirectiveComposer,
+  type PendingAttachmentItem,
+  type UploadSendProgress,
+} from './DirectiveComposer';
 import { DriveMediaPanel } from './DriveMediaPanel';
 import {
   FileViewerStack,
@@ -153,7 +160,9 @@ export function InboxView({
   const [syncingWaNames, setSyncingWaNames] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachmentItem[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<UploadSendProgress | null>(null);
   const [chatDragOver, setChatDragOver] = useState(false);
+  const chatDragCounterRef = useRef(0);
   const [insertTextSignal, setInsertTextSignal] = useState<{
     text: string;
     target: 'reply' | 'directive';
@@ -165,6 +174,13 @@ export function InboxView({
     kind: 'image' | 'video';
   } | null>(null);
   const [brokenVideoIds, setBrokenVideoIds] = useState<Record<string, boolean>>({});
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editMsgText, setEditMsgText] = useState('');
+  const [savingEditMsg, setSavingEditMsg] = useState(false);
+  const [editMsgError, setEditMsgError] = useState<string | null>(null);
+  const [deleteTargetMsg, setDeleteTargetMsg] = useState<ChatMessage | null>(null);
+  const [deletingMsg, setDeletingMsg] = useState(false);
+  const [deleteMsgError, setDeleteMsgError] = useState<string | null>(null);
 
   // Stacked Doc/Sheet Viewer & Resizable Right Workspace State (atomic items + activeIndex)
   const [wideRightPane, setWideRightPane] = useState(false);
@@ -229,13 +245,17 @@ export function InboxView({
         api.getConversationDetail(jid, { limit: targetLimit }),
         api.getContactByJid(jid).catch(() => ({ contact: null })),
       ]);
+      const container = messagesContainerRef.current;
+      const wasNearBottom = container
+        ? container.scrollHeight - container.scrollTop - container.clientHeight < 140
+        : true;
       setActiveConv(res.conversation);
       setMessages(res.messages);
       setMessagePagination(res.messagePagination || null);
       setPendingDraft(res.pendingDraft);
       setSavedContact(contactRes.contact);
-      if (resetScroll) {
-        loadedJidRef.current = jid;
+      if (resetScroll || wasNearBottom) {
+        if (resetScroll) loadedJidRef.current = jid;
         requestAnimationFrame(() => {
           const el = messagesContainerRef.current;
           if (el) el.scrollTop = el.scrollHeight;
@@ -384,13 +404,15 @@ export function InboxView({
     setViewerError(null);
     try {
       const payload =
-        req.source === 'local' && req.pathOrId
-          ? await api.readLocalFileContent(req.pathOrId)
-          : req.source === 'drive' && req.pathOrId
-            ? await api.readDriveFileContent(req.pathOrId)
-            : req.source === 'upload' && req.file
-              ? await api.parseUploadedFileContent(req.file)
-              : null;
+        req.source === 'google-url' && req.url
+          ? await api.openGoogleUrlForViewer(req.url)
+          : req.source === 'local' && req.pathOrId
+            ? await api.readLocalFileContent(req.pathOrId)
+            : req.source === 'drive' && req.pathOrId
+              ? await api.readDriveFileContent(req.pathOrId)
+              : req.source === 'upload' && req.file
+                ? await api.parseUploadedFileContent(req.file)
+                : null;
       if (!payload) {
         throw new Error('Sumber file untuk Viewer tidak valid.');
       }
@@ -459,24 +481,58 @@ export function InboxView({
 
   const handleSendPendingAttachments = async (items: PendingAttachmentItem[], caption: string) => {
     if (!activeConv || items.length === 0) return;
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
-      const itemCaption = i === 0 && caption ? caption : undefined;
-      if (item.kind === 'local-file') {
-        await api.sendLocalMedia(activeConv.jid, {
-          filePath: item.path,
-          caption: itemCaption,
+    try {
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        const itemCaption = i === 0 && caption ? caption : undefined;
+        setUploadProgress({
+          fileName: item.name,
+          index: i + 1,
+          total: items.length,
+          percent: item.kind === 'upload-file' ? 5 : 40,
+          stage: item.kind === 'upload-file' ? 'uploading' : 'delivering',
         });
-      } else if (item.kind === 'drive-file') {
-        await api.sendDriveMedia(activeConv.jid, {
-          fileId: item.fileId,
-          caption: itemCaption,
+
+        const res =
+          item.kind === 'local-file'
+            ? await api.sendLocalMedia(activeConv.jid, {
+                filePath: item.path,
+                caption: itemCaption,
+              })
+            : item.kind === 'drive-file'
+              ? await api.sendDriveMedia(activeConv.jid, {
+                  fileId: item.fileId,
+                  caption: itemCaption,
+                })
+              : await api.sendUploadMedia(
+                  activeConv.jid,
+                  item.file,
+                  itemCaption,
+                  (percent, stage) => {
+                    setUploadProgress({
+                      fileName: item.name,
+                      index: i + 1,
+                      total: items.length,
+                      percent,
+                      stage,
+                    });
+                  },
+                );
+
+        // Immediately reflect sent media bubble in chat without waiting for a redundant full reload
+        setActiveConv(res.conversation);
+        setMessages((prev) =>
+          prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
+        );
+        requestAnimationFrame(() => {
+          const el = messagesContainerRef.current;
+          if (el) el.scrollTop = el.scrollHeight;
         });
-      } else {
-        await api.sendUploadMedia(activeConv.jid, item.file, itemCaption);
       }
+      void loadList();
+    } finally {
+      setUploadProgress(null);
     }
-    await Promise.all([loadDetail(activeConv.jid), loadList()]);
   };
 
   const handleExtractPendingText = async (item: PendingAttachmentItem) => {
@@ -531,6 +587,19 @@ export function InboxView({
       setSavingContact(false);
     }
   };
+
+  useEffect(() => {
+    const resetDragOverlay = () => {
+      chatDragCounterRef.current = 0;
+      setChatDragOver(false);
+    };
+    window.addEventListener('dragend', resetDragOverlay);
+    window.addEventListener('drop', resetDragOverlay);
+    return () => {
+      window.removeEventListener('dragend', resetDragOverlay);
+      window.removeEventListener('drop', resetDragOverlay);
+    };
+  }, []);
 
   useEffect(() => {
     Promise.all([api.listTags(), api.listPersonas()])
@@ -595,6 +664,75 @@ export function InboxView({
     const res = await api.generateDirectiveDraft(activeConv.jid, directive);
     setPendingDraft(res.draft);
     return res.draft;
+  };
+
+  useEffect(() => {
+    setEditingMsgId(null);
+    setEditMsgText('');
+    setEditMsgError(null);
+    setDeleteTargetMsg(null);
+    setDeleteMsgError(null);
+  }, [selectedJid]);
+
+  const handleStartEditMessage = (msg: ChatMessage) => {
+    setEditingMsgId(msg.id);
+    setEditMsgText(msg.content);
+    setEditMsgError(null);
+  };
+
+  const handleCancelEditMessage = () => {
+    setEditingMsgId(null);
+    setEditMsgText('');
+    setEditMsgError(null);
+  };
+
+  const handleSaveEditMessage = async (messageId: string) => {
+    if (!activeConv || savingEditMsg) return;
+    const trimmed = editMsgText.trim();
+    if (!trimmed) {
+      setEditMsgError('Isi pesan tidak boleh kosong.');
+      return;
+    }
+    setSavingEditMsg(true);
+    setEditMsgError(null);
+    try {
+      const res = await api.editConversationMessage(activeConv.jid, messageId, trimmed);
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? res.message : m)));
+      setActiveConv(res.conversation);
+      setEditingMsgId(null);
+      setEditMsgText('');
+      void loadList();
+    } catch (err) {
+      setEditMsgError(err instanceof Error ? err.message : 'Gagal mengedit pesan');
+    } finally {
+      setSavingEditMsg(false);
+    }
+  };
+
+  const handleConfirmDeleteMessage = async (scope: 'everyone' | 'local') => {
+    if (!activeConv || !deleteTargetMsg || deletingMsg) return;
+    setDeletingMsg(true);
+    setDeleteMsgError(null);
+    const targetId = deleteTargetMsg.id;
+    try {
+      const res = await api.deleteConversationMessage(activeConv.jid, targetId, scope);
+      if (scope === 'local') {
+        setMessages((prev) => prev.filter((m) => m.id !== targetId));
+      } else if (res.message) {
+        setMessages((prev) => prev.map((m) => (m.id === targetId ? res.message! : m)));
+      }
+      setActiveConv(res.conversation);
+      setDeleteTargetMsg(null);
+      if (editingMsgId === targetId) {
+        setEditingMsgId(null);
+        setEditMsgText('');
+      }
+      void loadList();
+    } catch (err) {
+      setDeleteMsgError(err instanceof Error ? err.message : 'Gagal menghapus pesan');
+    } finally {
+      setDeletingMsg(false);
+    }
   };
 
   const handleSend = async (payload: {
@@ -1145,19 +1283,28 @@ export function InboxView({
       ) : (
         <>
           <div
-            onDragOver={(e) => {
+            onDragEnter={(e) => {
               e.preventDefault();
+              chatDragCounterRef.current += 1;
               setChatDragOver(true);
             }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              if (!chatDragOver) setChatDragOver(true);
+            }}
             onDragLeave={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              e.preventDefault();
+              chatDragCounterRef.current = Math.max(0, chatDragCounterRef.current - 1);
+              if (chatDragCounterRef.current === 0) {
                 setChatDragOver(false);
               }
             }}
             onDrop={(e) => {
               e.preventDefault();
+              chatDragCounterRef.current = 0;
               setChatDragOver(false);
-              const osFiles = Array.from(e.dataTransfer.files || []);
+              const osFiles = extractDroppedFiles(e.dataTransfer);
               if (osFiles.length > 0) {
                 handleAddPendingAttachments(osFiles.map(makeUploadAttachment));
                 return;
@@ -1343,21 +1490,57 @@ export function InboxView({
                     : msg.sender === 'ai_assisted'
                       ? 'Disusun dengan Mixing AI Customer Service'
                       : 'Dikirim langsung oleh Customer Service';
+                const isDeleted = Boolean(msg.deleted_at);
+                const isSimulatedConv =
+                  activeConv.is_simulated === 1 || activeConv.jid.endsWith('@sim.local');
+                const withinEditWindow =
+                  isSimulatedConv || Date.now() - msg.created_at <= 15 * 60 * 1000;
+                const canEdit = !isCustomer && !isDeleted && !msg.media_type && withinEditWindow;
+                const isEditingThis = editingMsgId === msg.id;
+
+                const actionButtons = !isEditingThis ? (
+                  <div className="flex shrink-0 items-center gap-0.5 self-center opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditMessage(msg)}
+                        title="Edit pesan"
+                        className="rounded-lg border border-slate-200 bg-white p-1 text-slate-500 shadow-2xs hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteMsgError(null);
+                        setDeleteTargetMsg(msg);
+                      }}
+                      title={isDeleted ? 'Hapus dari riwayat WA-Gemini' : 'Hapus pesan'}
+                      className="rounded-lg border border-slate-200 bg-white p-1 text-slate-500 shadow-2xs hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : null;
 
                 return (
                   <div
                     key={msg.id}
-                    className={`flex ${isCustomer ? 'justify-start' : 'justify-end'}`}
+                    className={`group flex items-end gap-1.5 ${isCustomer ? 'justify-start' : 'justify-end'}`}
                   >
+                    {!isCustomer && actionButtons}
                     <div
                       className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-xs ${
-                        isCustomer
-                          ? 'border border-slate-200 bg-white text-slate-900'
-                          : msg.sender === 'ai'
-                            ? 'bg-emerald-600 text-white'
-                            : msg.sender === 'ai_assisted'
-                              ? 'bg-indigo-600 text-white'
-                              : 'bg-slate-800 text-white'
+                        isDeleted
+                          ? 'border border-slate-200 bg-slate-100 text-slate-500'
+                          : isCustomer
+                            ? 'border border-slate-200 bg-white text-slate-900'
+                            : msg.sender === 'ai'
+                              ? 'bg-emerald-600 text-white'
+                              : msg.sender === 'ai_assisted'
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-800 text-white'
                       }`}
                     >
                       <div
@@ -1387,7 +1570,7 @@ export function InboxView({
                         )}
                       </div>
 
-                      {msg.media_type && (
+                      {!isDeleted && msg.media_type && (
                         <div
                           className={`mb-1.5 overflow-hidden rounded-xl border ${
                             isCustomer
@@ -1576,15 +1759,65 @@ export function InboxView({
                         </div>
                       )}
 
-                      <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                      {isDeleted ? (
+                        <p className="inline-flex items-center gap-1.5 text-xs italic text-slate-500">
+                          <Ban className="h-3.5 w-3.5 shrink-0" />
+                          <span>Pesan ini telah dihapus</span>
+                        </p>
+                      ) : isEditingThis ? (
+                        <div className="min-w-[240px] space-y-2">
+                          <textarea
+                            rows={3}
+                            value={editMsgText}
+                            onChange={(e) => setEditMsgText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                handleCancelEditMessage();
+                              } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                                e.preventDefault();
+                                void handleSaveEditMessage(msg.id);
+                              }
+                            }}
+                            autoFocus
+                            className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+                          />
+                          {editMsgError && (
+                            <p className="rounded-md bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700">
+                              {editMsgError}
+                            </p>
+                          )}
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={handleCancelEditMessage}
+                              disabled={savingEditMsg}
+                              className="rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/25 disabled:opacity-50"
+                            >
+                              Batal
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveEditMessage(msg.id)}
+                              disabled={savingEditMsg || !editMsgText.trim()}
+                              className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                            >
+                              {savingEditMsg && <Loader2 className="h-3 w-3 animate-spin" />}
+                              Simpan
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                      )}
 
-                      {msg.directive_used && (
+                      {!isDeleted && msg.directive_used && (
                         <p className="mt-1.5 rounded-lg bg-black/15 px-2 py-1 text-[10px]">
                           Arahan: {msg.directive_used}
                         </p>
                       )}
 
-                      {msg.rag_sources.length > 0 && (
+                      {!isDeleted && msg.rag_sources.length > 0 && (
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           {msg.rag_sources.slice(0, 3).map((s) => (
                             <span
@@ -1597,19 +1830,24 @@ export function InboxView({
                         </div>
                       )}
 
-                      <div className="mt-1 text-right text-[10px] opacity-70">
-                        {new Date(msg.created_at).toLocaleTimeString('id-ID', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                      <div className="mt-1 flex items-center justify-end gap-1 text-[10px] opacity-70">
+                        {msg.edited_at && !isDeleted && <span className="italic">(diedit)</span>}
+                        <span>
+                          {new Date(msg.created_at).toLocaleTimeString('id-ID', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
                       </div>
                     </div>
+                    {isCustomer && actionButtons}
                   </div>
                 );
               })}
             </div>
 
             <DirectiveComposer
+              conversationJid={activeConv.jid}
               pendingDraft={pendingDraft}
               onGenerateDirective={handleGenerateDirective}
               onSend={handleSend}
@@ -1618,18 +1856,27 @@ export function InboxView({
               }
               attachmentOpen={rightPanelTab === 'media'}
               pendingAttachments={pendingAttachments}
-              onAddPendingAttachments={handleAddPendingAttachments}
+              onAddPendingAttachments={(items) => {
+                chatDragCounterRef.current = 0;
+                setChatDragOver(false);
+                handleAddPendingAttachments(items);
+              }}
               onRemovePendingAttachment={handleRemovePendingAttachment}
               onClearPendingAttachments={handleClearPendingAttachments}
               onSendPendingAttachments={handleSendPendingAttachments}
               onExtractAttachmentText={handleExtractPendingText}
+              onDropHandled={() => {
+                chatDragCounterRef.current = 0;
+                setChatDragOver(false);
+              }}
+              uploadProgress={uploadProgress}
               insertTextSignal={insertTextSignal}
             />
           </div>
 
           <div
             ref={rightPaneRef}
-            className={`flex shrink-0 flex-col border-l border-slate-200 bg-white transition-all ${
+            className={`flex shrink-0 flex-col overflow-hidden border-l border-slate-200 bg-white transition-all ${
               wideRightPane ? 'w-[520px]' : 'w-96'
             }`}
           >
@@ -1637,7 +1884,7 @@ export function InboxView({
             {!viewerExpanded && (
               <div
                 style={!viewerCollapsed ? { height: `${topPaneHeightPct}%` } : undefined}
-                className={`flex min-h-0 flex-col ${viewerCollapsed ? 'flex-1' : 'shrink-0'}`}
+                className={`flex min-h-0 flex-col overflow-hidden ${viewerCollapsed ? 'flex-1' : 'shrink-0'}`}
               >
                 <div className="flex items-center gap-1 border-b border-slate-200 bg-slate-50 p-1.5 text-xs font-semibold">
                   <div className="grid flex-1 grid-cols-2 gap-1">
@@ -1691,7 +1938,7 @@ export function InboxView({
                     onUpdateMode={handleUpdateModeMeta}
                   />
                 ) : (
-                  <div className="flex min-h-0 flex-1 flex-col">
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                     <div className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-100/70 p-1.5 text-[11px] font-semibold">
                       <button
                         type="button"
@@ -1814,6 +2061,11 @@ export function InboxView({
               loading={viewerLoading}
               error={viewerError}
               onOpenRequest={openInFileViewer}
+              onOpenDrivePanel={() => {
+                setRightPanelTab('media');
+                handleChangeMediaSource('drive');
+                setViewerExpanded(false);
+              }}
               onInsertToChat={(txt, target) => handleInsertTextToComposer(txt, target)}
             />
           </div>
@@ -1927,6 +2179,83 @@ export function InboxView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Delete Message Confirmation Modal */}
+      {deleteTargetMsg && activeConv && (
+        <div
+          onClick={() => {
+            if (!deletingMsg) setDeleteTargetMsg(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Hapus Pesan?</h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Pilih apakah pesan ingin ditarik dari WhatsApp pelanggan atau hanya dihapus dari
+                  tampilan lokal WA-Gemini.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deletingMsg}
+                onClick={() => setDeleteTargetMsg(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+              <p className="line-clamp-3 whitespace-pre-wrap">{deleteTargetMsg.content}</p>
+            </div>
+
+            {deleteMsgError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {deleteMsgError}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2 pt-1">
+              {deleteTargetMsg.sender !== 'customer' && !deleteTargetMsg.deleted_at && (
+                <button
+                  type="button"
+                  disabled={deletingMsg}
+                  onClick={() => void handleConfirmDeleteMessage('everyone')}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {deletingMsg ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  Hapus untuk Semua Orang (WhatsApp)
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deletingMsg}
+                onClick={() => void handleConfirmDeleteMessage('local')}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Hapus di WA-Gemini Saja
+              </button>
+              <button
+                type="button"
+                disabled={deletingMsg}
+                onClick={() => setDeleteTargetMsg(null)}
+                className="w-full rounded-xl px-4 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

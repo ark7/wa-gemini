@@ -740,6 +740,96 @@ export class AppRepository {
     return this.listConversationsPaginated({ ...filters, page: 1, limit: 1000 }).conversations;
   }
 
+  findExistingConversationByAnyJid(jid: string, phone?: string | null): Conversation | null {
+    const cleanJid = jid?.trim();
+    if (!cleanJid) return null;
+
+    const exact = this.getConversation(cleanJid);
+    if (exact) return exact;
+
+    if (isLidJid(cleanJid)) {
+      const linked = this.resolveLinkedPhoneByLid(cleanJid);
+      if (linked?.pnJid) {
+        const byPn = this.getConversation(linked.pnJid);
+        if (byPn) return byPn;
+      }
+    } else if (cleanJid.endsWith('@s.whatsapp.net')) {
+      const linkedLid = this.resolveLinkedLidByPn(cleanJid);
+      if (linkedLid) {
+        const byLid = this.getConversation(linkedLid);
+        if (byLid) return byLid;
+      }
+    }
+
+    const candidatePhone =
+      (phone && tryNormalizeWhatsAppPhone(phone)) ||
+      tryNormalizeWhatsAppPhone(cleanJid.split('@')[0]) ||
+      phone?.trim() ||
+      '';
+    if (candidatePhone) {
+      const row = this.db
+        .prepare(
+          `SELECT jid FROM conversations
+           WHERE is_simulated = 0 AND phone = ?
+           ORDER BY COALESCE(last_message_at, updated_at) DESC
+           LIMIT 1`,
+        )
+        .get(candidatePhone) as { jid: string } | undefined;
+      if (row?.jid) {
+        return this.getConversation(row.jid);
+      }
+    }
+
+    return null;
+  }
+
+  upsertConversationOnOutgoingEcho(input: {
+    jid: string;
+    phone: string;
+    name?: string;
+    messageText: string;
+    timestamp: number;
+    defaultAiMode: AiMode;
+  }): Conversation {
+    const existing = this.findExistingConversationByAnyJid(input.jid, input.phone);
+    if (existing) return existing;
+
+    const cleanName = input.name?.trim() || input.phone;
+    this.db
+      .prepare(
+        `INSERT INTO conversations (
+          jid, phone, name, is_simulated, ai_mode, is_unanswered, unanswered_since,
+          last_message_text, last_message_at, last_message_sender, unread_count, created_at, updated_at
+        ) VALUES (?, ?, ?, 0, ?, 0, NULL, ?, ?, 'supervisor', 0, ?, ?)`,
+      )
+      .run(
+        input.jid,
+        input.phone,
+        cleanName,
+        input.defaultAiMode,
+        input.messageText,
+        input.timestamp,
+        input.timestamp,
+        input.timestamp,
+      );
+    return this.getConversation(input.jid)!;
+  }
+
+  hasMessageWithWaId(waMessageId: string | null | undefined): boolean {
+    const clean = waMessageId?.trim();
+    if (!clean) return false;
+    const row = this.db
+      .prepare('SELECT 1 AS found FROM messages WHERE wa_message_id = ? LIMIT 1')
+      .get(clean) as { found: number } | undefined;
+    return Boolean(row?.found);
+  }
+
+  discardPendingDraftsForConversation(jid: string): void {
+    this.db
+      .prepare("UPDATE drafts SET status = 'discarded' WHERE conversation_jid = ? AND status = 'pending'")
+      .run(jid);
+  }
+
   upsertConversationOnIncoming(input: {
     jid: string;
     phone: string;
@@ -980,6 +1070,8 @@ export class AppRepository {
       media_mime: input.media_mime ?? null,
       media_drive_id: input.media_drive_id ?? null,
       media_local_path: input.media_local_path ?? null,
+      edited_at: null,
+      deleted_at: null,
       created_at,
     };
   }
@@ -1001,8 +1093,112 @@ export class AppRepository {
       media_mime: r.media_mime ?? null,
       media_drive_id: r.media_drive_id ?? null,
       media_local_path: r.media_local_path ?? null,
+      edited_at: r.edited_at ?? null,
+      deleted_at: r.deleted_at ?? null,
       created_at: r.created_at,
     };
+  }
+
+  getMessageById(id: string): ChatMessage | null {
+    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as unknown as
+      | (Omit<ChatMessage, 'rag_sources'> & { rag_sources_json: string })
+      | undefined;
+    return row ? this.mapMessageRow(row) : null;
+  }
+
+  findMessageByWaId(waMessageId: string, jid?: string): ChatMessage | null {
+    const cleanWaId = waMessageId?.trim();
+    if (!cleanWaId) return null;
+    if (jid?.trim()) {
+      const targetConv = this.findExistingConversationByAnyJid(jid.trim());
+      if (targetConv) {
+        const scoped = this.db
+          .prepare('SELECT * FROM messages WHERE conversation_jid = ? AND wa_message_id = ? LIMIT 1')
+          .get(targetConv.jid, cleanWaId) as unknown as
+          | (Omit<ChatMessage, 'rag_sources'> & { rag_sources_json: string })
+          | undefined;
+        if (scoped) return this.mapMessageRow(scoped);
+      }
+    }
+    const row = this.db
+      .prepare('SELECT * FROM messages WHERE wa_message_id = ? ORDER BY created_at DESC LIMIT 1')
+      .get(cleanWaId) as unknown as
+      | (Omit<ChatMessage, 'rag_sources'> & { rag_sources_json: string })
+      | undefined;
+    return row ? this.mapMessageRow(row) : null;
+  }
+
+  private refreshConversationLastMessage(jid: string): void {
+    const latest = this.db
+      .prepare(
+        `SELECT content, sender, created_at FROM messages
+         WHERE conversation_jid = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+      )
+      .get(jid) as { content: string; sender: MessageSender; created_at: number } | undefined;
+
+    if (latest) {
+      this.db
+        .prepare(
+          `UPDATE conversations SET
+            last_message_text = ?,
+            last_message_at = ?,
+            last_message_sender = ?,
+            updated_at = ?
+           WHERE jid = ?`,
+        )
+        .run(latest.content, latest.created_at, latest.sender, Date.now(), jid);
+    } else {
+      this.db
+        .prepare(
+          `UPDATE conversations SET
+            last_message_text = '',
+            last_message_at = NULL,
+            last_message_sender = '',
+            updated_at = ?
+           WHERE jid = ?`,
+        )
+        .run(Date.now(), jid);
+    }
+  }
+
+  updateMessageContent(id: string, newContent: string, editedAt = Date.now()): ChatMessage | null {
+    const existing = this.getMessageById(id);
+    if (!existing) return null;
+    this.db
+      .prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?')
+      .run(newContent, editedAt, id);
+    this.refreshConversationLastMessage(existing.conversation_jid);
+    return this.getMessageById(id);
+  }
+
+  markMessageRevoked(id: string, deletedAt = Date.now()): ChatMessage | null {
+    const existing = this.getMessageById(id);
+    if (!existing) return null;
+    this.db
+      .prepare(
+        `UPDATE messages SET
+          content = 'Pesan ini telah dihapus',
+          deleted_at = ?,
+          media_type = NULL,
+          media_name = NULL,
+          media_mime = NULL,
+          media_drive_id = NULL,
+          media_local_path = NULL
+         WHERE id = ?`,
+      )
+      .run(deletedAt, id);
+    this.refreshConversationLastMessage(existing.conversation_jid);
+    return this.getMessageById(id);
+  }
+
+  deleteMessageLocally(id: string): { deleted: boolean; conversationJid: string | null } {
+    const existing = this.getMessageById(id);
+    if (!existing) return { deleted: false, conversationJid: null };
+    this.db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+    this.refreshConversationLastMessage(existing.conversation_jid);
+    return { deleted: true, conversationJid: existing.conversation_jid };
   }
 
   listMessages(jid: string, limit = 100): ChatMessage[] {
@@ -1370,6 +1566,11 @@ export class AppRepository {
       | (Omit<DraftMessage, 'rag_sources'> & { rag_sources_json: string })
       | undefined;
     if (!row) return null;
+    const trimmed = (row.content || '').trim();
+    if (!trimmed || trimmed.startsWith('[Gagal panggil AI:')) {
+      this.markDraftStatus(row.id, 'discarded');
+      return null;
+    }
     return {
       ...row,
       rag_sources: safeJsonParse<RagSourceRef[]>(row.rag_sources_json, []),

@@ -253,6 +253,46 @@ export function createConversationsRouter(
     }
   });
 
+  const editMessageSchema = z.object({
+    content: z.string().min(1, 'Isi pesan tidak boleh kosong'),
+  });
+
+  router.patch('/:jid/messages/:messageId', async (req, res) => {
+    const jid = decodeURIComponent(req.params.jid);
+    const messageId = decodeURIComponent(req.params.messageId);
+    const parsed = editMessageSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Isi pesan tidak valid' });
+      return;
+    }
+    try {
+      const result = await orchestrator.editSupervisorMessage(jid, messageId, parsed.data.content);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengedit pesan',
+      });
+    }
+  });
+
+  router.delete('/:jid/messages/:messageId', async (req, res) => {
+    const jid = decodeURIComponent(req.params.jid);
+    const messageId = decodeURIComponent(req.params.messageId);
+    const rawScope =
+      (typeof req.query.scope === 'string' ? req.query.scope : undefined) ||
+      (typeof req.body?.scope === 'string' ? req.body.scope : undefined) ||
+      'everyone';
+    const scope: 'everyone' | 'local' = rawScope === 'local' ? 'local' : 'everyone';
+    try {
+      const result = await orchestrator.deleteConversationMessage(jid, messageId, scope);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menghapus pesan',
+      });
+    }
+  });
+
   router.post('/:jid/mark-answered', (req, res) => {
     const jid = decodeURIComponent(req.params.jid);
     const updated = repo.markConversationAnswered(jid);

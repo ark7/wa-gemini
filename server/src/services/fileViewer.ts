@@ -132,16 +132,25 @@ export function parseCsvRows(raw: string, forcedDelimiter?: string): string[][] 
   return rows;
 }
 
-function buildSheetTabFromMatrix(name: string, matrix: unknown[][]): SheetViewerTab {
-  const normalizedRows = matrix
-    .map((r) =>
-      (Array.isArray(r) ? r : []).map((cell) =>
-        cell === null || cell === undefined ? '' : String(cell).trim(),
-      ),
-    )
-    .filter((r) => r.some((c) => c.length > 0));
+function buildSheetTabFromMatrix(
+  name: string,
+  matrix: unknown[][],
+  worksheet?: XLSX.WorkSheet,
+): SheetViewerTab {
+  const rangeStartRow = worksheet?.['!ref'] ? XLSX.utils.decode_range(worksheet['!ref']).s.r : 0;
+  const rangeStartCol = worksheet?.['!ref'] ? XLSX.utils.decode_range(worksheet['!ref']).s.c : 0;
 
-  if (normalizedRows.length === 0) {
+  const indexedRows: Array<{ cells: string[]; origMatrixRow: number }> = [];
+  matrix.forEach((r, origMatrixRow) => {
+    const cells = (Array.isArray(r) ? r : []).map((cell) =>
+      cell === null || cell === undefined ? '' : String(cell).trim(),
+    );
+    if (cells.some((c) => c.length > 0)) {
+      indexedRows.push({ cells, origMatrixRow });
+    }
+  });
+
+  if (indexedRows.length === 0) {
     return {
       name,
       headers: [],
@@ -151,30 +160,76 @@ function buildSheetTabFromMatrix(name: string, matrix: unknown[][]): SheetViewer
     };
   }
 
-  const maxCols = Math.max(1, ...normalizedRows.map((r) => r.length));
+  const maxCols = Math.max(1, ...indexedRows.map((r) => r.cells.length));
   const padRow = (r: string[]) => {
     const copy = r.slice(0, maxCols);
     while (copy.length < maxCols) copy.push('');
     return copy;
   };
 
-  if (normalizedRows.length === 1) {
-    const singleRow = padRow(normalizedRows[0]);
+  const extractNotesForRows = (
+    rowsWithOrig: Array<{ origMatrixRow: number }>,
+    headerOrigMatrixRow: number | null,
+  ): Record<string, string> | undefined => {
+    if (!worksheet) return undefined;
+    const notes: Record<string, string> = {};
+    const readCellNote = (wsRow: number, wsCol: number): string => {
+      const addr = XLSX.utils.encode_cell({ r: wsRow, c: wsCol });
+      const cell = worksheet[addr] as { c?: Array<{ t?: string; a?: string }> } | undefined;
+      if (!cell || !Array.isArray(cell.c) || cell.c.length === 0) return '';
+      return cell.c
+        .map((comment) => {
+          const text = String(comment?.t || '').trim();
+          const author = String(comment?.a || '').trim();
+          if (!text) return '';
+          return author && !text.startsWith(author) ? `${author}: ${text}` : text;
+        })
+        .filter(Boolean)
+        .join('\n---\n')
+        .trim();
+    };
+
+    if (headerOrigMatrixRow !== null) {
+      const wsRow = rangeStartRow + headerOrigMatrixRow;
+      for (let c = 0; c < maxCols; c += 1) {
+        const note = readCellNote(wsRow, rangeStartCol + c);
+        if (note) notes[`h:${c}`] = note;
+      }
+    }
+
+    const rowLimit = Math.min(rowsWithOrig.length, MAX_SHEET_ROWS);
+    for (let rIdx = 0; rIdx < rowLimit; rIdx += 1) {
+      const wsRow = rangeStartRow + rowsWithOrig[rIdx].origMatrixRow;
+      for (let c = 0; c < maxCols; c += 1) {
+        const note = readCellNote(wsRow, rangeStartCol + c);
+        if (note) notes[`${rIdx}:${c}`] = note;
+      }
+    }
+
+    return Object.keys(notes).length > 0 ? notes : undefined;
+  };
+
+  if (indexedRows.length === 1) {
+    const singleRow = padRow(indexedRows[0].cells);
     const headers = singleRow.map((_, idx) => `Kolom ${idx + 1}`);
+    const cellNotes = extractNotesForRows(indexedRows, null);
     return {
       name,
       headers,
       rows: [singleRow],
       totalRows: 1,
       truncated: false,
+      ...(cellNotes ? { cellNotes } : {}),
     };
   }
 
-  const rawHeaders = padRow(normalizedRows[0]);
+  const rawHeaders = padRow(indexedRows[0].cells);
   const headers = rawHeaders.map((h, idx) => h || `Kolom ${idx + 1}`);
-  const bodyRows = normalizedRows.slice(1).map(padRow);
+  const bodyIndexed = indexedRows.slice(1);
+  const bodyRows = bodyIndexed.map((r) => padRow(r.cells));
   const totalRows = bodyRows.length;
   const truncated = totalRows > MAX_SHEET_ROWS;
+  const cellNotes = extractNotesForRows(bodyIndexed, indexedRows[0].origMatrixRow);
 
   return {
     name,
@@ -182,6 +237,7 @@ function buildSheetTabFromMatrix(name: string, matrix: unknown[][]): SheetViewer
     rows: truncated ? bodyRows.slice(0, MAX_SHEET_ROWS) : bodyRows,
     totalRows,
     truncated,
+    ...(cellNotes ? { cellNotes } : {}),
   };
 }
 
@@ -298,7 +354,7 @@ export async function parseFileForViewer(input: {
       const matrix = ws
         ? (XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }) as unknown[][])
         : [];
-      return buildSheetTabFromMatrix(sheetName, matrix);
+      return buildSheetTabFromMatrix(sheetName, matrix, ws);
     });
     return {
       kind: 'sheet',
@@ -355,4 +411,215 @@ export async function parseFileForViewer(input: {
     fullText,
     truncated,
   };
+}
+
+export interface ParsedGoogleUrl {
+  kind: 'sheet' | 'doc' | 'drive';
+  fileId: string;
+  gid?: string;
+  normalizedUrl: string;
+}
+
+export function parseGoogleUrl(rawUrl: string): ParsedGoogleUrl | null {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host.endsWith('google.com') &&
+    !host.endsWith('googleusercontent.com')
+  ) {
+    return null;
+  }
+
+  const fullPath = parsed.pathname;
+  const gidFromQuery = parsed.searchParams.get('gid') || undefined;
+  const gidFromHash = parsed.hash.match(/gid=(\d+)/i)?.[1];
+  const gid = gidFromQuery || gidFromHash;
+
+  const sheetMatch = fullPath.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (sheetMatch) {
+    return {
+      kind: 'sheet',
+      fileId: sheetMatch[1],
+      gid,
+      normalizedUrl: parsed.toString(),
+    };
+  }
+
+  const docMatch = fullPath.match(/\/document\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (docMatch) {
+    return {
+      kind: 'doc',
+      fileId: docMatch[1],
+      normalizedUrl: parsed.toString(),
+    };
+  }
+
+  const driveFileMatch = fullPath.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (driveFileMatch) {
+    return {
+      kind: 'drive',
+      fileId: driveFileMatch[1],
+      normalizedUrl: parsed.toString(),
+    };
+  }
+
+  const queryId = parsed.searchParams.get('id');
+  if (queryId && /^[a-zA-Z0-9_-]{10,}$/.test(queryId)) {
+    return {
+      kind: 'drive',
+      fileId: queryId,
+      gid,
+      normalizedUrl: parsed.toString(),
+    };
+  }
+
+  return null;
+}
+
+function extractFilenameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const utf8Match = header.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      return utf8Match[1].trim().replace(/^"|"$/g, '');
+    }
+  }
+  const plainMatch = header.match(/filename\s*=\s*"?([^";]+)"?/i);
+  return plainMatch?.[1]?.trim() || null;
+}
+
+function looksLikeGoogleSignInHtml(contentType: string, buf: Buffer): boolean {
+  const ct = contentType.toLowerCase();
+  if (!ct.includes('text/html')) return false;
+  const head = buf.subarray(0, 2048).toString('utf8').toLowerCase();
+  return (
+    head.includes('accounts.google.com') ||
+    head.includes('servicelogin') ||
+    head.includes('<title>google docs') ||
+    head.includes('<title>google sheets') ||
+    head.includes('<title>sign in') ||
+    head.includes('you need access')
+  );
+}
+
+export async function fetchPublicGoogleFileForViewer(rawUrl: string): Promise<FileViewerPayload> {
+  const info = parseGoogleUrl(rawUrl);
+  if (!info) {
+    throw new Error(
+      'Link tidak dikenali. Gunakan link Google Sheets (docs.google.com/spreadsheets/d/...), Google Docs, atau Google Drive.',
+    );
+  }
+
+  const candidates: Array<{ url: string; fallbackName: string; fallbackMime: string }> =
+    info.kind === 'sheet'
+      ? [
+          {
+            url: `https://docs.google.com/spreadsheets/d/${info.fileId}/export?format=xlsx`,
+            fallbackName: `Google Sheet (${info.fileId.slice(0, 8)}).xlsx`,
+            fallbackMime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          },
+          {
+            url: `https://docs.google.com/spreadsheets/d/${info.fileId}/export?format=csv${info.gid ? `&gid=${encodeURIComponent(info.gid)}` : ''}`,
+            fallbackName: `Google Sheet (${info.fileId.slice(0, 8)}).csv`,
+            fallbackMime: 'text/csv',
+          },
+        ]
+      : info.kind === 'doc'
+        ? [
+            {
+              url: `https://docs.google.com/document/d/${info.fileId}/export?format=docx`,
+              fallbackName: `Google Doc (${info.fileId.slice(0, 8)}).docx`,
+              fallbackMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            },
+            {
+              url: `https://docs.google.com/document/d/${info.fileId}/export?format=txt`,
+              fallbackName: `Google Doc (${info.fileId.slice(0, 8)}).txt`,
+              fallbackMime: 'text/plain',
+            },
+          ]
+        : [
+            {
+              url: `https://drive.google.com/uc?export=download&id=${info.fileId}`,
+              fallbackName: `Google Drive (${info.fileId.slice(0, 8)})`,
+              fallbackMime: 'application/octet-stream',
+            },
+          ];
+
+  let sawPrivateHint = false;
+  let lastError = '';
+
+  for (const candidate of candidates) {
+    try {
+      const resp = await fetch(candidate.url, {
+        redirect: 'follow',
+        headers: {
+          'User-Agent': 'WA-Gemini-Viewer/1.0',
+        },
+      });
+      if (resp.status === 401 || resp.status === 403) {
+        sawPrivateHint = true;
+        continue;
+      }
+      if (!resp.ok) {
+        lastError = `HTTP ${resp.status}`;
+        continue;
+      }
+
+      const contentType = resp.headers.get('content-type') || candidate.fallbackMime;
+      const arr = await resp.arrayBuffer();
+      const buffer = Buffer.from(arr);
+
+      if (looksLikeGoogleSignInHtml(contentType, buffer)) {
+        sawPrivateHint = true;
+        continue;
+      }
+      if (buffer.byteLength === 0) {
+        lastError = 'File kosong.';
+        continue;
+      }
+
+      const fileName =
+        extractFilenameFromDisposition(resp.headers.get('content-disposition')) ||
+        candidate.fallbackName;
+      const mimeType =
+        contentType.split(';')[0].trim() === 'application/octet-stream'
+          ? candidate.fallbackMime
+          : contentType.split(';')[0].trim() || candidate.fallbackMime;
+
+      const payload = await parseFileForViewer({
+        buffer,
+        fileName,
+        mimeType,
+        source: 'drive',
+        pathOrId: info.fileId,
+      });
+      return {
+        ...payload,
+        name: fileName.replace(/\.(xlsx|csv|docx|txt)$/i, '') || fileName,
+        mimeType: info.kind === 'sheet' ? GOOGLE_SHEET_MIME : info.kind === 'doc' ? GOOGLE_DOC_MIME : payload.mimeType,
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  if (sawPrivateHint) {
+    throw new Error(
+      'Google Sheet/Docs ini bersifat Private. Silakan login Google Drive di tab Lampiran → Google Drive, atau ubah akses link menjadi "Siapa saja yang memiliki link dapat melihat".',
+    );
+  }
+  throw new Error(
+    `Gagal membuka link Google Sheet/Docs${lastError ? ` (${lastError})` : ''}. Pastikan link valid dan dapat diakses.`,
+  );
 }

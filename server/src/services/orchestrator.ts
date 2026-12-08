@@ -1,5 +1,5 @@
 import type { Server as SocketServer } from 'socket.io';
-import { AppRepository } from '../db/repositories.js';
+import { AppRepository, isLidJid, tryNormalizeWhatsAppPhone } from '../db/repositories.js';
 import type { AiMode, ChatMessage, Conversation, DraftMessage, MediaType, RagSourceRef, Tag } from '../types.js';
 import {
   GOOGLE_DOC_MIME,
@@ -16,17 +16,23 @@ export interface WhatsAppGatewayInterface {
   sendMediaMessage?(
     jid: string,
     input: {
-      buffer: Buffer;
+      buffer?: Buffer;
+      filePath?: string;
+      size?: number;
       fileName: string;
       mimeType: string;
       caption?: string;
     },
   ): Promise<string | null>;
+  editMessage?(jid: string, waMessageId: string, newText: string): Promise<string | null>;
+  revokeMessage?(jid: string, waMessageId: string): Promise<string | null>;
   syncChatLabelChangesToWhatsApp?(
     jid: string,
     diff: { addedTags: Tag[]; removedTags: Tag[] },
   ): Promise<unknown>;
 }
+
+export const WHATSAPP_EDIT_WINDOW_MS = 15 * 60 * 1000;
 
 export class OrchestratorService {
   private readonly debounceTimers = new Map<string, NodeJS.Timeout>();
@@ -191,6 +197,17 @@ export class OrchestratorService {
       return;
     }
 
+    // If LLM failed completely (empty reply + 0 confidence), do NOT create a polluted pending draft
+    if (!aiResult.reply.trim() && aiResult.confidence === 0) {
+      this.repo.setNeedsSupervisor(
+        jid,
+        true,
+        aiResult.escalationReason || 'AI belum terhubung; silakan balas manual.',
+      );
+      this.emit('chat:updated', { conversation: this.repo.getConversation(jid) });
+      return;
+    }
+
     // Hybrid mode OR Auto mode requiring human escalation -> save pending draft & flag supervisor
     const draft = this.repo.createDraft({
       conversation_jid: jid,
@@ -244,6 +261,13 @@ export class OrchestratorService {
       availableTags,
       supervisorDirective,
     });
+
+    if (!aiResult.reply.trim() || aiResult.reply.trim().startsWith('[Gagal panggil AI:')) {
+      throw new Error(
+        aiResult.escalationReason ||
+          'AI tidak dapat dihubungi saat ini. Cek Pengaturan AI atau tulis balasan langsung secara manual.',
+      );
+    }
 
     const draft = this.repo.createDraft({
       conversation_jid: jid,
@@ -317,7 +341,9 @@ export class OrchestratorService {
   private async deliverSupervisorMedia(
     jid: string,
     input: {
-      buffer: Buffer;
+      buffer?: Buffer;
+      filePath?: string;
+      size?: number;
       fileName: string;
       mimeType: string;
       mediaType: MediaType;
@@ -335,6 +361,8 @@ export class OrchestratorService {
     const trimmedCaption = input.caption?.trim() || '';
     const waMsgId = await this.wa.sendMediaMessage(jid, {
       buffer: input.buffer,
+      filePath: input.filePath,
+      size: input.size ?? input.buffer?.byteLength,
       fileName: input.fileName,
       mimeType: input.mimeType,
       caption: trimmedCaption || undefined,
@@ -440,9 +468,10 @@ export class OrchestratorService {
     if (!conv) throw new Error('Percakapan tidak ditemukan.');
     if (!this.localFiles) throw new Error('Layanan file lokal belum tersedia.');
 
-    const file = this.localFiles.readFileForSend(input.filePath);
+    const file = this.localFiles.statFileForSend(input.filePath);
     return this.deliverSupervisorMedia(jid, {
-      buffer: file.buffer,
+      filePath: file.resolvedPath,
+      size: file.size,
       fileName: file.fileName,
       mimeType: file.mimeType,
       mediaType: file.mediaType,
@@ -462,15 +491,20 @@ export class OrchestratorService {
       throw new Error('Ukuran file melebihi batas 50 MB untuk dikirim via WhatsApp.');
     }
 
-    const mimeType = input.mimeType?.trim() || detectLocalMimeType(input.fileName);
+    const detectedMime = detectLocalMimeType(input.fileName);
+    const rawMime = input.mimeType?.trim() || '';
+    const mimeType =
+      !rawMime || rawMime === 'application/octet-stream' ? detectedMime : rawMime;
     const mediaType: MediaType = classifyMediaType(mimeType, input.fileName);
     let savedPreviewPath: string | null = null;
     if (this.localFiles) {
-      savedPreviewPath = this.localFiles.saveChatMediaCopy(input.fileName, input.buffer);
+      savedPreviewPath = await this.localFiles.saveChatMediaCopyAsync(input.fileName, input.buffer);
     }
 
     return this.deliverSupervisorMedia(jid, {
       buffer: input.buffer,
+      filePath: savedPreviewPath || undefined,
+      size: input.buffer.byteLength,
       fileName: input.fileName,
       mimeType,
       mediaType,
@@ -490,11 +524,38 @@ export class OrchestratorService {
       mediaLocalPath?: string | null;
     },
   ) {
-    const conv = this.repo.getConversation(jid);
-    if (!conv) return;
+    if (waMessageId && this.repo.hasMessageWithWaId(waMessageId)) {
+      return;
+    }
+    const settings = this.repo.getSettings();
+    const linked = isLidJid(jid) ? this.repo.resolveLinkedPhoneByLid(jid) : null;
+    const phone =
+      linked?.phone || tryNormalizeWhatsAppPhone(jid.split('@')[0]) || jid.split('@')[0];
+    const saved =
+      this.repo.getContact(jid) || (linked ? this.repo.getContact(linked.pnJid) : null);
+
+    const conv = this.repo.upsertConversationOnOutgoingEcho({
+      jid,
+      phone,
+      name: saved?.full_name || phone,
+      messageText: text,
+      timestamp: Date.now(),
+      defaultAiMode: settings.default_ai_mode || 'hybrid',
+    });
+    const targetJid = conv.jid;
+
+    // Cancel pending AI debounce and discard stale pending drafts since human replied via WA Web / phone
+    const pendingTimer = this.debounceTimers.get(targetJid) || this.debounceTimers.get(jid);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.debounceTimers.delete(targetJid);
+      this.debounceTimers.delete(jid);
+    }
+    this.repo.discardPendingDraftsForConversation(targetJid);
+
     const message = this.repo.insertMessage({
       wa_message_id: waMessageId,
-      conversation_jid: jid,
+      conversation_jid: targetJid,
       sender: 'supervisor',
       content: text,
       media_type: media?.mediaType ?? null,
@@ -502,12 +563,149 @@ export class OrchestratorService {
       media_mime: media?.mediaMime ?? null,
       media_local_path: media?.mediaLocalPath ?? null,
     });
-    const settings = this.repo.getSettings();
     if (settings.auto_pause_on_human_reply === 'true' && conv.ai_mode === 'auto') {
-      this.repo.updateConversationMode(jid, { ai_mode: 'hybrid' });
+      this.repo.updateConversationMode(targetJid, { ai_mode: 'hybrid' });
     }
-    this.emit('message:new', { jid, message });
-    this.emit('chat:updated', { conversation: this.repo.getConversation(jid) });
+    this.emit('message:new', { jid: targetJid, message });
+    this.emit('chat:updated', { conversation: this.repo.getConversation(targetJid) });
+  }
+
+  async editSupervisorMessage(
+    jid: string,
+    messageId: string,
+    newContent: string,
+  ): Promise<{ message: ChatMessage; conversation: Conversation; waSynced: boolean }> {
+    const conv = this.repo.getConversation(jid);
+    if (!conv) throw new Error('Percakapan tidak ditemukan.');
+    const msg = this.repo.getMessageById(messageId);
+    if (!msg || msg.conversation_jid !== jid) {
+      throw new Error('Pesan tidak ditemukan pada percakapan ini.');
+    }
+    if (msg.sender === 'customer') {
+      throw new Error('Pesan dari customer tidak dapat diedit.');
+    }
+    if (msg.deleted_at) {
+      throw new Error('Pesan yang sudah dihapus tidak dapat diedit.');
+    }
+    if (msg.media_type) {
+      throw new Error('Edit hanya didukung untuk pesan teks.');
+    }
+    const trimmed = newContent.trim();
+    if (!trimmed) {
+      throw new Error('Isi pesan tidak boleh kosong.');
+    }
+
+    const isSimulated = conv.is_simulated === 1 || jid.endsWith('@sim.local');
+    if (!isSimulated && Date.now() - msg.created_at > WHATSAPP_EDIT_WINDOW_MS) {
+      throw new Error(
+        'Batas waktu edit pesan WhatsApp (15 menit) telah terlewati. Anda tetap bisa menghapus pesan ini.',
+      );
+    }
+
+    let waSynced = false;
+    if (!isSimulated && msg.wa_message_id && this.wa.editMessage) {
+      await this.wa.editMessage(jid, msg.wa_message_id, trimmed);
+      waSynced = true;
+    }
+
+    const updatedMsg = this.repo.updateMessageContent(messageId, trimmed);
+    if (!updatedMsg) throw new Error('Gagal memperbarui pesan.');
+    const updatedConv = this.repo.getConversation(jid)!;
+    this.emit('message:updated', { jid, message: updatedMsg });
+    this.emit('chat:updated', { conversation: updatedConv });
+    return { message: updatedMsg, conversation: updatedConv, waSynced };
+  }
+
+  async deleteConversationMessage(
+    jid: string,
+    messageId: string,
+    scope: 'everyone' | 'local' = 'everyone',
+  ): Promise<{
+    ok: true;
+    scope: 'everyone' | 'local';
+    message: ChatMessage | null;
+    conversation: Conversation;
+    waSynced: boolean;
+  }> {
+    const conv = this.repo.getConversation(jid);
+    if (!conv) throw new Error('Percakapan tidak ditemukan.');
+    const msg = this.repo.getMessageById(messageId);
+    if (!msg || msg.conversation_jid !== jid) {
+      throw new Error('Pesan tidak ditemukan pada percakapan ini.');
+    }
+
+    if (scope === 'everyone') {
+      if (msg.sender === 'customer') {
+        throw new Error(
+          'Pesan customer tidak dapat ditarik untuk semua orang. Gunakan "Hapus di WA-Gemini Saja".',
+        );
+      }
+      if (msg.deleted_at) {
+        throw new Error('Pesan ini sudah dihapus untuk semua orang.');
+      }
+
+      const isSimulated = conv.is_simulated === 1 || jid.endsWith('@sim.local');
+      let waSynced = false;
+      if (!isSimulated && msg.wa_message_id && this.wa.revokeMessage) {
+        await this.wa.revokeMessage(jid, msg.wa_message_id);
+        waSynced = true;
+      }
+
+      const revokedMsg = this.repo.markMessageRevoked(messageId);
+      const updatedConv = this.repo.getConversation(jid)!;
+      if (revokedMsg) {
+        this.emit('message:updated', { jid, message: revokedMsg });
+      }
+      this.emit('chat:updated', { conversation: updatedConv });
+      return {
+        ok: true,
+        scope: 'everyone',
+        message: revokedMsg,
+        conversation: updatedConv,
+        waSynced,
+      };
+    }
+
+    this.repo.deleteMessageLocally(messageId);
+    const updatedConv = this.repo.getConversation(jid)!;
+    this.emit('message:deleted', { jid, messageId });
+    this.emit('chat:updated', { conversation: updatedConv });
+    return {
+      ok: true,
+      scope: 'local',
+      message: null,
+      conversation: updatedConv,
+      waSynced: false,
+    };
+  }
+
+  handleExternalMessageEdit(jid: string, targetWaMessageId: string, newText: string): boolean {
+    const cleanText = newText.trim();
+    if (!targetWaMessageId || !cleanText) return false;
+    const existing = this.repo.findMessageByWaId(targetWaMessageId, jid);
+    if (!existing || existing.deleted_at) return false;
+    const updatedMsg = this.repo.updateMessageContent(existing.id, cleanText);
+    if (!updatedMsg) return false;
+    const updatedConv = this.repo.getConversation(existing.conversation_jid);
+    this.emit('message:updated', { jid: existing.conversation_jid, message: updatedMsg });
+    if (updatedConv) {
+      this.emit('chat:updated', { conversation: updatedConv });
+    }
+    return true;
+  }
+
+  handleExternalMessageRevoke(jid: string, targetWaMessageId: string): boolean {
+    if (!targetWaMessageId) return false;
+    const existing = this.repo.findMessageByWaId(targetWaMessageId, jid);
+    if (!existing || existing.deleted_at) return false;
+    const revokedMsg = this.repo.markMessageRevoked(existing.id);
+    if (!revokedMsg) return false;
+    const updatedConv = this.repo.getConversation(existing.conversation_jid);
+    this.emit('message:updated', { jid: existing.conversation_jid, message: revokedMsg });
+    if (updatedConv) {
+      this.emit('chat:updated', { conversation: updatedConv });
+    }
+    return true;
   }
 
   updateMode(jid: string, patch: { ai_mode?: AiMode; persistent_directive?: string; persona_id?: string | null }) {

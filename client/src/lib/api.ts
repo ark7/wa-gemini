@@ -167,6 +167,28 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
 
+  editConversationMessage: (jid: string, messageId: string, content: string) =>
+    request<{ message: ChatMessage; conversation: Conversation; waSynced: boolean }>(
+      `/api/conversations/${encodeURIComponent(jid)}/messages/${encodeURIComponent(messageId)}`,
+      { method: 'PATCH', body: JSON.stringify({ content }) },
+    ),
+
+  deleteConversationMessage: (
+    jid: string,
+    messageId: string,
+    scope: 'everyone' | 'local' = 'everyone',
+  ) =>
+    request<{
+      ok: boolean;
+      scope: 'everyone' | 'local';
+      message: ChatMessage | null;
+      conversation: Conversation;
+      waSynced: boolean;
+    }>(
+      `/api/conversations/${encodeURIComponent(jid)}/messages/${encodeURIComponent(messageId)}?scope=${encodeURIComponent(scope)}`,
+      { method: 'DELETE' },
+    ),
+
   sendDriveMedia: (jid: string, body: { fileId: string; caption?: string }) =>
     request<{ message: ChatMessage; conversation: Conversation }>(
       `/api/conversations/${encodeURIComponent(jid)}/send-drive-media`,
@@ -179,16 +201,57 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
 
-  sendUploadMedia: (jid: string, file: File, caption?: string) => {
+  sendUploadMedia: (
+    jid: string,
+    file: File,
+    caption?: string,
+    onProgress?: (percent: number, stage: 'uploading' | 'delivering') => void,
+  ): Promise<{ message: ChatMessage; conversation: Conversation }> => {
     const form = new FormData();
     form.append('file', file);
     if (caption?.trim()) {
       form.append('caption', caption.trim());
     }
-    return request<{ message: ChatMessage; conversation: Conversation }>(
-      `/api/conversations/${encodeURIComponent(jid)}/send-upload-media`,
-      { method: 'POST', body: form },
-    );
+    const url = `/api/conversations/${encodeURIComponent(jid)}/send-upload-media`;
+    if (!onProgress) {
+      return request<{ message: ChatMessage; conversation: Conversation }>(url, {
+        method: 'POST',
+        body: form,
+      });
+    }
+
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url, true);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          const pct = Math.min(95, Math.round((ev.loaded / ev.total) * 95));
+          onProgress(pct, pct >= 95 ? 'delivering' : 'uploading');
+        }
+      };
+      xhr.upload.onload = () => {
+        onProgress(95, 'delivering');
+      };
+      xhr.onerror = () => {
+        reject(new Error('Koneksi terputus saat mengunggah media ke server.'));
+      };
+      xhr.onload = () => {
+        let data: { error?: string; message?: ChatMessage; conversation?: Conversation } | null =
+          null;
+        try {
+          data = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          data = null;
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && data?.message && data?.conversation) {
+          onProgress(100, 'delivering');
+          resolve({ message: data.message, conversation: data.conversation });
+        } else {
+          reject(new Error(data?.error || `Gagal mengirim media (${xhr.status})`));
+        }
+      };
+      xhr.send(form);
+    });
   },
 
   // Local Device Files
@@ -217,6 +280,12 @@ export const api = {
 
   readLocalFileContent: (filePath: string) =>
     request<FileViewerPayload>(`/api/local-files/read-content?path=${encodeURIComponent(filePath)}`),
+
+  openGoogleUrlForViewer: (url: string) =>
+    request<FileViewerPayload>('/api/gdrive/open-url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
 
   parseUploadedFileContent: (file: File) => {
     const form = new FormData();

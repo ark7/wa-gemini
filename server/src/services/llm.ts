@@ -641,13 +641,16 @@ Buat balasan terbaik dan klasifikasi lead sekarang dalam JSON valid.`;
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menghubungi AI LLM';
+      const isConnErr = /fetch failed|econnrefused|enotfound|etimedout|aborted/i.test(msg);
+      const friendlyReason =
+        cfg.provider === 'ninerouter' && isConnErr
+          ? `Gateway AI (9Router) belum aktif di ${cfg.baseUrl}. Jalankan 9Router atau pilih provider lain di menu Pengaturan AI.`
+          : `Gagal menghubungi AI (${cfg.provider}): ${msg}`;
       return {
-        reply: input.supervisorDirective
-          ? `[Gagal panggil AI: ${msg}] Draft manual sesuai arahan: ${input.supervisorDirective}`
-          : '',
+        reply: '',
         confidence: 0,
         needsHumanEscalation: true,
-        escalationReason: `LLM Error: ${msg}`,
+        escalationReason: friendlyReason,
         leadStage: input.conversation.lead_stage || 'new',
         suggestedTags: [],
         extractedInfo: {
