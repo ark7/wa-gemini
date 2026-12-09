@@ -78,6 +78,7 @@ interface InboxViewProps {
   selectedJid: string | null;
   onSelectJid: (jid: string | null) => void;
   refreshSignal: number;
+  detailRefreshSignal?: number;
   waStatus?: WhatsAppStatus;
   onSamplesChanged: () => void;
   onOpenSetup?: () => void;
@@ -107,6 +108,7 @@ export function InboxView({
   selectedJid,
   onSelectJid,
   refreshSignal,
+  detailRefreshSignal,
   waStatus,
   onSamplesChanged,
   onOpenSetup,
@@ -633,6 +635,8 @@ export function InboxView({
     setPage(1);
   };
 
+  const activeDetailRefreshSignal = detailRefreshSignal ?? refreshSignal;
+
   useEffect(() => {
     if (selectedJid) {
       const isNewChat = loadedJidRef.current !== selectedJid;
@@ -644,7 +648,7 @@ export function InboxView({
       setMessagePagination(null);
       setPendingDraft(null);
     }
-  }, [selectedJid, refreshSignal]);
+  }, [selectedJid, activeDetailRefreshSignal]);
 
   const handleModeChange = async (ai_mode: AiMode) => {
     if (!activeConv) return;
@@ -1051,14 +1055,31 @@ export function InboxView({
           )}
 
           {waStatus?.historySync?.syncing && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800">
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-600" />
-              <span className="truncate">
-                Sinkron riwayat WA
-                {waStatus.historySync.progress !== null ? ` ${waStatus.historySync.progress}%` : ''}{' '}
-                · {waStatus.historySync.syncedChats} chat, {waStatus.historySync.syncedMessages}{' '}
-                pesan
-              </span>
+            <div className="space-y-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800">
+              <div className="flex items-center gap-1.5">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-600" />
+                <span className="truncate">
+                  {waStatus.historySync.recentReady
+                    ? 'Halaman terbaru siap · Sinkron arsip'
+                    : 'Memuat halaman chat terbaru...'}
+                  {waStatus.historySync.totalPages && waStatus.historySync.totalPages > 1
+                    ? ` hal. ${Math.min(waStatus.historySync.currentPage || 1, waStatus.historySync.totalPages)}/${waStatus.historySync.totalPages}`
+                    : ''}
+                  {waStatus.historySync.progress !== null
+                    ? ` (${waStatus.historySync.progress}%)`
+                    : ''}{' '}
+                  · {waStatus.historySync.syncedChats} chat, {waStatus.historySync.syncedMessages}{' '}
+                  pesan
+                </span>
+              </div>
+              {waStatus.historySync.progress !== null && (
+                <div className="h-1 w-full overflow-hidden rounded-full bg-emerald-100">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.max(4, waStatus.historySync.progress))}%` }}
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>

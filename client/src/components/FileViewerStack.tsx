@@ -145,7 +145,7 @@ export function FileViewerStack({
   const [inspectedCell, setInspectedCell] = useState<{
     rowIdx: number;
     colIdx: number;
-    header: string;
+    address: string;
     value: string;
     note?: string;
   } | null>(null);
@@ -286,14 +286,42 @@ export function FileViewerStack({
     return activeSheet.sheets[safeIdx] || activeSheet.sheets[0];
   }, [activeSheet, sheetTabIdx]);
 
+  const sheetStartRow = currentWorksheet?.startRow || 1;
+
   const filteredSheetRows = useMemo(() => {
     if (!currentWorksheet) return [];
     const q = sheetSearch.trim().toLowerCase();
     return currentWorksheet.rows
-      .map((row, idx) => ({ row, idx }))
-      .filter(({ row }) =>
-        !q ? true : row.some((cell) => cell.toLowerCase().includes(q)),
-      );
+      .map((row, idx) => ({ row, idx, rowNum: sheetStartRow + idx }))
+      .filter(({ row, idx }) => {
+        if (!q) return true;
+        if (row.some((cell) => cell.toLowerCase().includes(q))) return true;
+        if (currentWorksheet.cellNotes) {
+          for (let c = 0; c < currentWorksheet.headers.length; c += 1) {
+            const note = currentWorksheet.cellNotes[`${idx}:${c}`];
+            if (note && note.toLowerCase().includes(q)) return true;
+          }
+        }
+        return false;
+      });
+  }, [currentWorksheet, sheetSearch, sheetStartRow]);
+
+  const sheetMergeMap = useMemo(() => {
+    const anchors = new Map<string, { rowSpan: number; colSpan: number }>();
+    const covered = new Set<string>();
+    if (!currentWorksheet?.merges || sheetSearch.trim()) {
+      return { anchors, covered };
+    }
+    for (const m of currentWorksheet.merges) {
+      anchors.set(`${m.r}:${m.c}`, { rowSpan: m.rowSpan, colSpan: m.colSpan });
+      for (let dr = 0; dr < m.rowSpan; dr += 1) {
+        for (let dc = 0; dc < m.colSpan; dc += 1) {
+          if (dr === 0 && dc === 0) continue;
+          covered.add(`${m.r + dr}:${m.c + dc}`);
+        }
+      }
+    }
+    return { anchors, covered };
   }, [currentWorksheet, sheetSearch]);
 
   const toggleRowSelection = (idx: number) => {
@@ -1023,32 +1051,36 @@ export function FileViewerStack({
                 )}
               </div>
 
-              {/* Compact Data Table */}
-              <div className="min-h-0 flex-1 overflow-auto">
+              {/* Plain Spreadsheet Grid Preview (Standard A, B, C... columns & 1, 2, 3... rows) */}
+              <div className="min-h-0 flex-1 overflow-auto bg-white">
                 {!currentWorksheet || currentWorksheet.headers.length === 0 ? (
                   <p className="py-8 text-center text-[11px] text-slate-400">
                     Sheet ini kosong.
                   </p>
                 ) : (
                   <table className="w-full border-collapse text-left text-[11px]">
-                    <thead className="sticky top-0 z-10 bg-slate-100 text-[10px] font-bold text-slate-700">
+                    <thead className="sticky top-0 z-10 bg-slate-100 text-[10px] font-semibold text-slate-500">
                       <tr>
-                        <th className="w-6 border-b border-slate-200 px-1.5 py-1.5"></th>
-                        <th className="w-16 border-b border-slate-200 px-1.5 py-1.5">Aksi</th>
-                        {currentWorksheet.headers.map((header, cIdx) => (
+                        <th className="w-11 border-r border-b border-slate-200 bg-slate-100 px-1.5 py-1 text-center font-mono">
+                          #
+                        </th>
+                        <th className="w-16 border-r border-b border-slate-200 bg-slate-100 px-1.5 py-1 text-center">
+                          Aksi
+                        </th>
+                        {currentWorksheet.headers.map((colLetter, cIdx) => (
                           <th
-                            key={`${header}-${cIdx}`}
-                            className="max-w-[140px] truncate border-b border-l border-slate-200 px-2 py-1.5"
-                            title={header}
+                            key={`${colLetter}-${cIdx}`}
+                            className="min-w-[80px] border-r border-b border-slate-200 bg-slate-100 px-2 py-1 text-center font-mono"
                           >
-                            {header}
+                            {colLetter}
                           </th>
                         ))}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredSheetRows.map(({ row, idx }) => {
+                    <tbody>
+                      {filteredSheetRows.map(({ row, idx, rowNum }) => {
                         const rowText = formatSheetRowsForChat(currentWorksheet.headers, [row]);
+                        const hasRowContent = rowText.length > 0;
                         const checked = selectedRowIndices.includes(idx);
                         const rowKey = `row-${idx}`;
                         return (
@@ -1057,64 +1089,84 @@ export function FileViewerStack({
                             className={
                               checked
                                 ? 'bg-emerald-50/70'
-                                : 'bg-white hover:bg-slate-50'
+                                : hasRowContent
+                                  ? 'bg-white hover:bg-slate-50/80'
+                                  : 'bg-slate-50/30'
                             }
                           >
-                            <td className="px-1.5 py-1 text-center">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => toggleRowSelection(idx)}
-                                className="h-3 w-3 accent-emerald-600"
-                              />
-                            </td>
-                            <td className="px-1 py-1">
-                              <div className="flex items-center gap-0.5">
-                                <span
-                                  draggable
-                                  onDragStart={(e) =>
-                                    setDragPayload(
-                                      e.dataTransfer,
-                                      { kind: 'text-snippet', text: rowText, label: activeSheet.name },
-                                      rowText,
-                                    )
-                                  }
-                                  title="Seret baris ini ke kotak chat"
-                                  className="cursor-grab rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 active:cursor-grabbing"
-                                >
-                                  <GripVertical className="h-3 w-3" />
+                            <td className="border-r border-b border-slate-200 bg-slate-50/90 px-1 py-1 text-center align-top">
+                              <div className="inline-flex items-center gap-1">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={!hasRowContent}
+                                  onChange={() => toggleRowSelection(idx)}
+                                  className="h-3 w-3 accent-emerald-600 disabled:opacity-30"
+                                />
+                                <span className="min-w-[16px] font-mono text-[10px] text-slate-500">
+                                  {rowNum}
                                 </span>
-                                <button
-                                  type="button"
-                                  onClick={() => void markCopied(rowKey, rowText)}
-                                  title="Salin baris ini"
-                                  className="rounded p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
-                                >
-                                  {copiedKey === rowKey ? (
-                                    <Check className="h-3 w-3 text-emerald-600" />
-                                  ) : (
-                                    <Copy className="h-3 w-3" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onInsertToChat(rowText, 'reply')}
-                                  title="Sisipkan baris ini ke kotak chat"
-                                  className="rounded p-0.5 text-emerald-600 hover:bg-emerald-100"
-                                >
-                                  <ArrowDownLeft className="h-3 w-3" />
-                                </button>
                               </div>
                             </td>
-                            {currentWorksheet.headers.map((header, cIdx) => {
+                            <td className="border-r border-b border-slate-200 bg-slate-50/40 px-1 py-1 align-top">
+                              {hasRowContent ? (
+                                <div className="flex items-center justify-center gap-0.5">
+                                  <span
+                                    draggable
+                                    onDragStart={(e) =>
+                                      setDragPayload(
+                                        e.dataTransfer,
+                                        { kind: 'text-snippet', text: rowText, label: activeSheet.name },
+                                        rowText,
+                                      )
+                                    }
+                                    title="Seret baris ini ke kotak chat"
+                                    className="cursor-grab rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 active:cursor-grabbing"
+                                  >
+                                    <GripVertical className="h-3 w-3" />
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void markCopied(rowKey, rowText)}
+                                    title="Salin baris ini"
+                                    className="rounded p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+                                  >
+                                    {copiedKey === rowKey ? (
+                                      <Check className="h-3 w-3 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onInsertToChat(rowText, 'reply')}
+                                    title="Sisipkan baris ini ke kotak chat"
+                                    className="rounded p-0.5 text-emerald-600 hover:bg-emerald-100"
+                                  >
+                                    <ArrowDownLeft className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="block h-4" />
+                              )}
+                            </td>
+                            {currentWorksheet.headers.map((colLetter, cIdx) => {
+                              const posKey = `${idx}:${cIdx}`;
+                              if (sheetMergeMap.covered.has(posKey)) {
+                                return null;
+                              }
+                              const mergeSpan = sheetMergeMap.anchors.get(posKey);
                               const cellVal = row[cIdx] ?? '';
-                              const cellNote = currentWorksheet.cellNotes?.[`${idx}:${cIdx}`];
+                              const cellNote = currentWorksheet.cellNotes?.[posKey];
                               const cellKey = `c-${idx}-${cIdx}`;
+                              const cellAddress = `${colLetter}${rowNum}`;
                               const isInspected =
                                 inspectedCell?.rowIdx === idx && inspectedCell?.colIdx === cIdx;
                               return (
                                 <td
                                   key={cIdx}
+                                  rowSpan={mergeSpan && mergeSpan.rowSpan > 1 ? mergeSpan.rowSpan : undefined}
+                                  colSpan={mergeSpan && mergeSpan.colSpan > 1 ? mergeSpan.colSpan : undefined}
                                   onClick={() => {
                                     const activeSel = window.getSelection()?.toString() || '';
                                     if (activeSel.trim()) return;
@@ -1122,7 +1174,7 @@ export function FileViewerStack({
                                       setInspectedCell({
                                         rowIdx: idx,
                                         colIdx: cIdx,
-                                        header,
+                                        address: cellAddress,
                                         value: cellVal,
                                         note: cellNote,
                                       });
@@ -1131,19 +1183,19 @@ export function FileViewerStack({
                                   onDoubleClick={() => {
                                     if (cellVal) void markCopied(cellKey, cellVal);
                                   }}
-                                  className={`align-top border-l border-slate-100 px-2 py-1.5 select-text ${
+                                  className={`align-top border-r border-b border-slate-200 px-2 py-1 select-text ${
                                     wrapCells
-                                      ? 'min-w-[110px] max-w-[260px] whitespace-pre-wrap break-words'
-                                      : 'max-w-[160px] truncate'
+                                      ? 'min-w-[100px] max-w-[260px] whitespace-pre-wrap break-words'
+                                      : 'max-w-[180px] truncate'
                                   } ${
                                     isInspected
                                       ? 'bg-emerald-50 ring-1 ring-emerald-400 ring-inset'
                                       : copiedKey === cellKey
                                         ? 'bg-emerald-100 font-semibold text-emerald-900'
-                                        : 'text-slate-700'
+                                        : 'text-slate-800'
                                   }`}
                                 >
-                                  <div className="flex items-start justify-between gap-1">
+                                  <div className="flex min-h-[16px] items-start justify-between gap-1">
                                     <span className="min-w-0 flex-1 select-text">
                                       {copiedKey === cellKey
                                         ? '✓ Disalin'
@@ -1157,12 +1209,12 @@ export function FileViewerStack({
                                           setInspectedCell({
                                             rowIdx: idx,
                                             colIdx: cIdx,
-                                            header,
+                                            address: cellAddress,
                                             value: cellVal,
                                             note: cellNote,
                                           });
                                         }}
-                                        title="Sel ini memiliki Note/Catatan — klik untuk baca & copy"
+                                        title={`Catatan di sel ${cellAddress} — klik untuk baca & copy`}
                                         className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-800 hover:bg-amber-200"
                                       >
                                         <StickyNote className="h-2.5 w-2.5" />
@@ -1186,7 +1238,7 @@ export function FileViewerStack({
                 <div className="shrink-0 space-y-2 border-t border-emerald-200 bg-slate-50 p-2.5 text-[11px]">
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate font-bold text-slate-800">
-                      Detail Sel: {inspectedCell.header} (Baris {inspectedCell.rowIdx + 1})
+                      Detail Sel: <span className="font-mono text-emerald-700">{inspectedCell.address}</span>
                     </span>
                     <button
                       type="button"

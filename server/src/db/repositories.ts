@@ -1277,7 +1277,7 @@ export class AppRepository {
       timestamp: number;
     }>;
     defaultAiMode: AiMode;
-  }): { chatsUpserted: number; messagesInserted: number } {
+  }): { chatsUpserted: number; messagesInserted: number; touchedJids: string[] } {
     return runInTransaction(this.db, () => {
       const now = Date.now();
       let chatsUpserted = 0;
@@ -1285,10 +1285,27 @@ export class AppRepository {
 
       const unreadByJid = new Map<string, number>();
       const touchedJids = new Set<string>();
+      type ConvCacheRow = {
+        jid: string;
+        phone: string;
+        name: string;
+        last_message_at: number | null;
+        unread_count: number;
+        is_unanswered: number;
+      };
+      const convCache = new Map<string, ConvCacheRow | null>();
 
       const getConvStmt = this.db.prepare(
         'SELECT jid, phone, name, last_message_at, unread_count, is_unanswered FROM conversations WHERE jid = ?',
       );
+      const getConvCached = (jid: string): ConvCacheRow | undefined => {
+        if (convCache.has(jid)) {
+          return convCache.get(jid) || undefined;
+        }
+        const row = getConvStmt.get(jid) as ConvCacheRow | undefined;
+        convCache.set(jid, row ?? null);
+        return row;
+      };
       const insertConvStmt = this.db.prepare(
         `INSERT INTO conversations (
           jid, phone, name, is_simulated, ai_mode, is_unanswered, unanswered_since,
@@ -1304,6 +1321,9 @@ export class AppRepository {
           updated_at = ?
          WHERE jid = ?`,
       );
+      const updateConvIdentityStmt = this.db.prepare(
+        'UPDATE conversations SET phone = ?, name = ? WHERE jid = ?',
+      );
 
       for (const chat of input.chats) {
         const ts = chat.lastTimestamp && chat.lastTimestamp > 0 ? chat.lastTimestamp : now;
@@ -1311,29 +1331,30 @@ export class AppRepository {
         unreadByJid.set(chat.jid, unread);
         touchedJids.add(chat.jid);
 
-        const existing = getConvStmt.get(chat.jid) as
-          | {
-              jid: string;
-              phone: string;
-              name: string;
-              last_message_at: number | null;
-              unread_count: number;
-              is_unanswered: number;
-            }
-          | undefined;
+        const existing = getConvCached(chat.jid);
 
         const cleanName = chat.name?.trim() || chat.phone;
         if (!existing) {
+          const initialLastTs =
+            chat.lastTimestamp && chat.lastTimestamp > 0 ? chat.lastTimestamp : null;
           insertConvStmt.run(
             chat.jid,
             chat.phone,
             cleanName,
             input.defaultAiMode,
-            chat.lastTimestamp && chat.lastTimestamp > 0 ? chat.lastTimestamp : null,
+            initialLastTs,
             unread,
             ts,
             ts,
           );
+          convCache.set(chat.jid, {
+            jid: chat.jid,
+            phone: chat.phone,
+            name: cleanName,
+            last_message_at: initialLastTs,
+            unread_count: unread,
+            is_unanswered: 0,
+          });
           chatsUpserted += 1;
         } else {
           const nextPhone =
@@ -1354,14 +1375,22 @@ export class AppRepository {
             (!existing.last_message_at || chat.lastTimestamp > existing.last_message_at)
               ? chat.lastTimestamp
               : existing.last_message_at;
+          const nextUnread = unread > 0 ? unread : existing.unread_count;
           updateConvMetaStmt.run(
             nextPhone,
             nextName,
-            unread > 0 ? unread : existing.unread_count,
+            nextUnread,
             nextLastTs,
             Math.max(ts, existing.last_message_at || 0),
             chat.jid,
           );
+          convCache.set(chat.jid, {
+            ...existing,
+            phone: nextPhone,
+            name: nextName,
+            unread_count: nextUnread,
+            last_message_at: nextLastTs,
+          });
         }
       }
 
@@ -1379,32 +1408,32 @@ export class AppRepository {
 
       for (const msg of input.messages) {
         touchedJids.add(msg.jid);
-        const existingConv = getConvStmt.get(msg.jid) as
-          | {
-              jid: string;
-              phone: string;
-              name: string;
-              last_message_at: number | null;
-              unread_count: number;
-              is_unanswered: number;
-            }
-          | undefined;
+        const existingConv = getConvCached(msg.jid);
 
         const msgTs = msg.timestamp > 0 ? msg.timestamp : now;
         const senderDisplayName =
           msg.sender === 'customer' && msg.pushName?.trim() ? msg.pushName.trim() : msg.phone;
 
         if (!existingConv) {
+          const initUnread = unreadByJid.get(msg.jid) || 0;
           insertConvStmt.run(
             msg.jid,
             msg.phone,
             senderDisplayName,
             input.defaultAiMode,
             msgTs,
-            unreadByJid.get(msg.jid) || 0,
+            initUnread,
             msgTs,
             msgTs,
           );
+          convCache.set(msg.jid, {
+            jid: msg.jid,
+            phone: msg.phone,
+            name: senderDisplayName,
+            last_message_at: msgTs,
+            unread_count: initUnread,
+            is_unanswered: 0,
+          });
           chatsUpserted += 1;
         } else {
           const shouldUpgradePhone =
@@ -1418,13 +1447,14 @@ export class AppRepository {
             !isNumericPlaceholderName(msg.pushName, msg.phone) &&
             isNumericPlaceholderName(existingConv.name, existingConv.phone);
           if (shouldUpgradePhone || shouldUpgradeName) {
-            this.db
-              .prepare('UPDATE conversations SET phone = ?, name = ? WHERE jid = ?')
-              .run(
-                shouldUpgradePhone ? msg.phone : existingConv.phone,
-                shouldUpgradeName ? msg.pushName!.trim() : existingConv.name,
-                msg.jid,
-              );
+            const nextPhone = shouldUpgradePhone ? msg.phone : existingConv.phone;
+            const nextName = shouldUpgradeName ? msg.pushName!.trim() : existingConv.name;
+            updateConvIdentityStmt.run(nextPhone, nextName, msg.jid);
+            convCache.set(msg.jid, {
+              ...existingConv,
+              phone: nextPhone,
+              name: nextName,
+            });
           }
         }
 
@@ -1472,7 +1502,7 @@ export class AppRepository {
           | undefined;
         if (!latest) continue;
 
-        const existing = getConvStmt.get(jid) as { is_unanswered: number } | undefined;
+        const existing = getConvCached(jid);
         const unread = unreadByJid.get(jid) || 0;
         const shouldMarkUnanswered =
           latest.sender === 'customer' && (unread > 0 || existing?.is_unanswered === 1);
@@ -1488,7 +1518,7 @@ export class AppRepository {
         );
       }
 
-      return { chatsUpserted, messagesInserted };
+      return { chatsUpserted, messagesInserted, touchedJids: Array.from(touchedJids) };
     });
   }
 

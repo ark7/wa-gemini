@@ -373,6 +373,11 @@ export interface HistorySyncStatus {
   syncedChats: number;
   syncedMessages: number;
   lastSyncedAt: number | null;
+  currentPage?: number;
+  totalPages?: number;
+  pendingChunks?: number;
+  recentReady?: boolean;
+  phase?: 'idle' | 'recent' | 'history' | 'contacts';
 }
 
 export interface ConversationPagination {
@@ -409,13 +414,22 @@ export interface DocViewerData {
   truncated: boolean;
 }
 
+export interface SheetCellMerge {
+  r: number;
+  c: number;
+  rowSpan: number;
+  colSpan: number;
+}
+
 export interface SheetViewerTab {
   name: string;
   headers: string[];
   rows: string[][];
   totalRows: number;
   truncated: boolean;
+  startRow?: number;
   cellNotes?: Record<string, string>;
+  merges?: SheetCellMerge[];
 }
 
 export interface SheetViewerData {

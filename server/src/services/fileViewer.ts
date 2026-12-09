@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import type {
   DocViewerSection,
   FileViewerPayload,
+  SheetCellMerge,
   SheetViewerTab,
 } from '../types.js';
 
@@ -114,9 +115,7 @@ export function parseCsvRows(raw: string, forcedDelimiter?: string): string[][] 
         i += 1;
       }
       row.push(cell.trim());
-      if (row.some((c) => c.length > 0)) {
-        rows.push(row);
-      }
+      rows.push(row);
       row = [];
       cell = '';
       continue;
@@ -129,6 +128,9 @@ export function parseCsvRows(raw: string, forcedDelimiter?: string): string[][] 
   if (row.some((c) => c.length > 0)) {
     rows.push(row);
   }
+  while (rows.length > 0 && !rows[rows.length - 1].some((c) => c.length > 0)) {
+    rows.pop();
+  }
   return rows;
 }
 
@@ -137,107 +139,164 @@ function buildSheetTabFromMatrix(
   matrix: unknown[][],
   worksheet?: XLSX.WorkSheet,
 ): SheetViewerTab {
-  const rangeStartRow = worksheet?.['!ref'] ? XLSX.utils.decode_range(worksheet['!ref']).s.r : 0;
-  const rangeStartCol = worksheet?.['!ref'] ? XLSX.utils.decode_range(worksheet['!ref']).s.c : 0;
+  const decodedRange = worksheet?.['!ref'] ? XLSX.utils.decode_range(worksheet['!ref']) : null;
+  const rangeStartRow = decodedRange ? decodedRange.s.r : 0;
+  const rangeStartCol = decodedRange ? decodedRange.s.c : 0;
 
-  const indexedRows: Array<{ cells: string[]; origMatrixRow: number }> = [];
-  matrix.forEach((r, origMatrixRow) => {
-    const cells = (Array.isArray(r) ? r : []).map((cell) =>
+  const rawRows: string[][] = matrix.map((r) =>
+    (Array.isArray(r) ? r : []).map((cell) =>
       cell === null || cell === undefined ? '' : String(cell).trim(),
-    );
-    if (cells.some((c) => c.length > 0)) {
-      indexedRows.push({ cells, origMatrixRow });
-    }
-  });
+    ),
+  );
 
-  if (indexedRows.length === 0) {
+  // Trim only trailing completely empty rows (preserving internal blank separator rows & exact row positions)
+  const readCellNote = (wsRow: number, wsCol: number): string => {
+    if (!worksheet) return '';
+    const addr = XLSX.utils.encode_cell({ r: wsRow, c: wsCol });
+    const cell = worksheet[addr] as { c?: Array<{ t?: string; a?: string }> } | undefined;
+    if (!cell || !Array.isArray(cell.c) || cell.c.length === 0) return '';
+    return cell.c
+      .map((comment) => {
+        const text = String(comment?.t || '').trim();
+        const author = String(comment?.a || '').trim();
+        if (!text) return '';
+        return author && !text.startsWith(author) ? `${author}: ${text}` : text;
+      })
+      .filter(Boolean)
+      .join('\n---\n')
+      .trim();
+  };
+
+  let lastNonEmptyRowIdx = -1;
+  for (let i = rawRows.length - 1; i >= 0; i -= 1) {
+    if (rawRows[i].some((c) => c.length > 0)) {
+      lastNonEmptyRowIdx = i;
+      break;
+    }
+  }
+
+  // Also check if any worksheet cell note exists beyond lastNonEmptyRowIdx
+  if (worksheet && decodedRange) {
+    const maxWsRow = Math.min(decodedRange.e.r, rangeStartRow + MAX_SHEET_ROWS - 1);
+    for (let wsRow = maxWsRow; wsRow >= rangeStartRow + lastNonEmptyRowIdx + 1; wsRow -= 1) {
+      let foundNote = false;
+      for (let wsCol = rangeStartCol; wsCol <= decodedRange.e.c; wsCol += 1) {
+        if (readCellNote(wsRow, wsCol)) {
+          foundNote = true;
+          break;
+        }
+      }
+      if (foundNote) {
+        lastNonEmptyRowIdx = wsRow - rangeStartRow;
+        while (rawRows.length <= lastNonEmptyRowIdx) {
+          rawRows.push([]);
+        }
+        break;
+      }
+    }
+  }
+
+  if (lastNonEmptyRowIdx < 0) {
     return {
       name,
       headers: [],
       rows: [],
       totalRows: 0,
       truncated: false,
+      startRow: rangeStartRow + 1,
     };
   }
 
-  const maxCols = Math.max(1, ...indexedRows.map((r) => r.cells.length));
+  const trimmedRows = rawRows.slice(0, lastNonEmptyRowIdx + 1);
+  const totalRows = trimmedRows.length;
+  const truncated = totalRows > MAX_SHEET_ROWS;
+  const visibleRowsRaw = truncated ? trimmedRows.slice(0, MAX_SHEET_ROWS) : trimmedRows;
+
+  // Compute max column width across all visible cells, notes, and merges (trimming trailing empty columns)
+  let maxCols = 1;
+  for (const r of visibleRowsRaw) {
+    for (let c = r.length - 1; c >= 0; c -= 1) {
+      if (r[c].length > 0) {
+        if (c + 1 > maxCols) maxCols = c + 1;
+        break;
+      }
+    }
+  }
+
+  const rawMerges = Array.isArray(worksheet?.['!merges']) ? worksheet['!merges'] : [];
+  for (const m of rawMerges) {
+    const relStartR = m.s.r - rangeStartRow;
+    const relEndC = m.e.c - rangeStartCol;
+    if (relStartR >= 0 && relStartR < visibleRowsRaw.length && relEndC + 1 > maxCols) {
+      maxCols = relEndC + 1;
+    }
+  }
+
+  if (worksheet && decodedRange) {
+    const scanCols = Math.max(maxCols, decodedRange.e.c - rangeStartCol + 1);
+    for (let rIdx = 0; rIdx < visibleRowsRaw.length; rIdx += 1) {
+      const wsRow = rangeStartRow + rIdx;
+      for (let c = scanCols - 1; c >= maxCols; c -= 1) {
+        if (readCellNote(wsRow, rangeStartCol + c)) {
+          maxCols = c + 1;
+          break;
+        }
+      }
+    }
+  }
+
   const padRow = (r: string[]) => {
     const copy = r.slice(0, maxCols);
     while (copy.length < maxCols) copy.push('');
     return copy;
   };
 
-  const extractNotesForRows = (
-    rowsWithOrig: Array<{ origMatrixRow: number }>,
-    headerOrigMatrixRow: number | null,
-  ): Record<string, string> | undefined => {
-    if (!worksheet) return undefined;
+  // Plain spreadsheet column letters (A, B, C, ..., Z, AA, ...) — NEVER auto-promoted from Row 1
+  const headers = Array.from({ length: maxCols }, (_, idx) =>
+    XLSX.utils.encode_col(rangeStartCol + idx),
+  );
+  const rows = visibleRowsRaw.map(padRow);
+
+  // Extract cellNotes uniformly across ALL rows including Row 1 (0:c)
+  let cellNotes: Record<string, string> | undefined;
+  if (worksheet) {
     const notes: Record<string, string> = {};
-    const readCellNote = (wsRow: number, wsCol: number): string => {
-      const addr = XLSX.utils.encode_cell({ r: wsRow, c: wsCol });
-      const cell = worksheet[addr] as { c?: Array<{ t?: string; a?: string }> } | undefined;
-      if (!cell || !Array.isArray(cell.c) || cell.c.length === 0) return '';
-      return cell.c
-        .map((comment) => {
-          const text = String(comment?.t || '').trim();
-          const author = String(comment?.a || '').trim();
-          if (!text) return '';
-          return author && !text.startsWith(author) ? `${author}: ${text}` : text;
-        })
-        .filter(Boolean)
-        .join('\n---\n')
-        .trim();
-    };
-
-    if (headerOrigMatrixRow !== null) {
-      const wsRow = rangeStartRow + headerOrigMatrixRow;
-      for (let c = 0; c < maxCols; c += 1) {
-        const note = readCellNote(wsRow, rangeStartCol + c);
-        if (note) notes[`h:${c}`] = note;
-      }
-    }
-
-    const rowLimit = Math.min(rowsWithOrig.length, MAX_SHEET_ROWS);
-    for (let rIdx = 0; rIdx < rowLimit; rIdx += 1) {
-      const wsRow = rangeStartRow + rowsWithOrig[rIdx].origMatrixRow;
+    for (let rIdx = 0; rIdx < rows.length; rIdx += 1) {
+      const wsRow = rangeStartRow + rIdx;
       for (let c = 0; c < maxCols; c += 1) {
         const note = readCellNote(wsRow, rangeStartCol + c);
         if (note) notes[`${rIdx}:${c}`] = note;
       }
     }
-
-    return Object.keys(notes).length > 0 ? notes : undefined;
-  };
-
-  if (indexedRows.length === 1) {
-    const singleRow = padRow(indexedRows[0].cells);
-    const headers = singleRow.map((_, idx) => `Kolom ${idx + 1}`);
-    const cellNotes = extractNotesForRows(indexedRows, null);
-    return {
-      name,
-      headers,
-      rows: [singleRow],
-      totalRows: 1,
-      truncated: false,
-      ...(cellNotes ? { cellNotes } : {}),
-    };
+    if (Object.keys(notes).length > 0) {
+      cellNotes = notes;
+    }
   }
 
-  const rawHeaders = padRow(indexedRows[0].cells);
-  const headers = rawHeaders.map((h, idx) => h || `Kolom ${idx + 1}`);
-  const bodyIndexed = indexedRows.slice(1);
-  const bodyRows = bodyIndexed.map((r) => padRow(r.cells));
-  const totalRows = bodyRows.length;
-  const truncated = totalRows > MAX_SHEET_ROWS;
-  const cellNotes = extractNotesForRows(bodyIndexed, indexedRows[0].origMatrixRow);
+  // Extract relative merged-cell spans within the visible grid
+  const merges: SheetCellMerge[] = [];
+  for (const m of rawMerges) {
+    const r = m.s.r - rangeStartRow;
+    const c = m.s.c - rangeStartCol;
+    const endR = Math.min(rows.length - 1, m.e.r - rangeStartRow);
+    const endC = Math.min(maxCols - 1, m.e.c - rangeStartCol);
+    if (r < 0 || c < 0 || r > endR || c > endC) continue;
+    const rowSpan = endR - r + 1;
+    const colSpan = endC - c + 1;
+    if (rowSpan > 1 || colSpan > 1) {
+      merges.push({ r, c, rowSpan, colSpan });
+    }
+  }
 
   return {
     name,
     headers,
-    rows: truncated ? bodyRows.slice(0, MAX_SHEET_ROWS) : bodyRows,
+    rows,
     totalRows,
     truncated,
+    startRow: rangeStartRow + 1,
     ...(cellNotes ? { cellNotes } : {}),
+    ...(merges.length > 0 ? { merges } : {}),
   };
 }
 
@@ -352,7 +411,12 @@ export async function parseFileForViewer(input: {
     const sheets: SheetViewerTab[] = workbook.SheetNames.map((sheetName) => {
       const ws = workbook.Sheets[sheetName];
       const matrix = ws
-        ? (XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }) as unknown[][])
+        ? (XLSX.utils.sheet_to_json(ws, {
+            header: 1,
+            defval: '',
+            raw: false,
+            blankrows: true,
+          }) as unknown[][])
         : [];
       return buildSheetTabFromMatrix(sheetName, matrix, ws);
     });

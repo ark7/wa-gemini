@@ -234,4 +234,161 @@ describe('WhatsApp Full History Sync & Dialog Pagination', () => {
       ctx.db.close();
     }
   });
+
+  it('chunks large payloads newest-first so Page 1 is immediately accessible while older pages sync asynchronously', async () => {
+    const ctx = createApp({ dbPath: ':memory:' });
+    const aiSpy = vi.spyOn(ctx.orchestrator, 'handleIncomingMessage');
+    ctx.whatsapp.setHistoryChunkYieldMs(15);
+
+    const emittedEvents: Array<{ event: string; payload: any }> = [];
+    const emitSpy = vi.spyOn(ctx.io, 'emit').mockImplementation((event: any, ...args: any[]) => {
+      emittedEvents.push({ event: String(event), payload: args[0] });
+      return true;
+    });
+
+    try {
+      const baseTs = 1710000000;
+      const chats = [];
+      const messages = [];
+      const contacts = [];
+
+      // Create 80 chats in OLDEST-FIRST order (1 = oldest, 80 = newest) + 600 messages + 220 contacts
+      for (let i = 1; i <= 80; i += 1) {
+        const phone = `62822000${String(i).padStart(4, '0')}`;
+        const jid = `${phone}@s.whatsapp.net`;
+        const tsSec = baseTs + i * 120;
+        chats.push({
+          id: jid,
+          name: `Customer ${i}`,
+          unreadCount: i >= 75 ? 1 : 0,
+          conversationTimestamp: tsSec,
+        });
+        // 5 messages per chat = 400 messages; plus 200 extra older messages on chat #80 = 600 total
+        for (let m = 1; m <= 5; m += 1) {
+          messages.push({
+            key: { id: `chunk-msg-${i}-${m}`, remoteJid: jid, fromMe: m % 2 === 0 },
+            pushName: `Customer ${i}`,
+            messageTimestamp: tsSec - (5 - m) * 5,
+            message: { conversation: `Pesan #${m} chat ${i}` },
+          });
+        }
+      }
+      // 200 extra deep archive messages on chat #80 (older than its newest 5)
+      const newestJid = '628220000080@s.whatsapp.net';
+      for (let d = 1; d <= 200; d += 1) {
+        messages.push({
+          key: { id: `deep-80-${d}`, remoteJid: newestJid, fromMe: d % 2 === 0 },
+          messageTimestamp: baseTs + 80 * 120 - 1000 - d * 10,
+          message: { conversation: `Arsip lama chat 80 ke-${d}` },
+        });
+      }
+      // 220 contacts (including saved name for chat #80 so Page 1 prioritizes it)
+      contacts.push({ id: newestJid, name: 'VIP Pelanggan Terbaru 80' });
+      for (let c = 1; c <= 219; c += 1) {
+        contacts.push({
+          id: `62899000${String(c).padStart(4, '0')}@s.whatsapp.net`,
+          name: `Kontak Arsip ${c}`,
+        });
+      }
+
+      const queued = ctx.whatsapp.enqueueHistorySyncPayload({
+        chats,
+        messages,
+        contacts,
+        progress: 100,
+        isLatest: true,
+      });
+
+      expect(queued.totalPages).toBe(4);
+      expect(queued.totalChats).toBe(80);
+      expect(queued.totalMessages).toBe(600);
+      expect(queued.queuedChunks).toBeGreaterThanOrEqual(6);
+
+      // Wait just for the first chunk (Page 1 recent) to commit while older chunks are still queued
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 3000;
+        const poll = () => {
+          const st = ctx.whatsapp.getStatus().historySync;
+          if (st?.recentReady) return resolve();
+          if (Date.now() > deadline) return reject(new Error('Timed out waiting for recentReady'));
+          setTimeout(poll, 5);
+        };
+        poll();
+      });
+
+      const midSync = ctx.whatsapp.getStatus().historySync;
+      expect(midSync?.recentReady).toBe(true);
+      expect(midSync?.syncing).toBe(true);
+      expect(midSync?.pendingChunks).toBeGreaterThan(0);
+      expect(midSync?.currentPage).toBe(1);
+      expect(midSync?.totalPages).toBe(4);
+
+      // Immediately query Page 1 via HTTP API WHILE older chunks are still syncing in background!
+      const page1Mid = await request(ctx.app)
+        .get('/api/conversations?tab=all&page=1&limit=25')
+        .expect(200);
+      expect(page1Mid.body.conversations).toHaveLength(25);
+      expect(page1Mid.body.conversations[0].jid).toBe(newestJid);
+      expect(page1Mid.body.conversations[0].name).toBe('VIP Pelanggan Terbaru 80');
+      expect(page1Mid.body.conversations[24].jid).toBe('628220000056@s.whatsapp.net');
+
+      // Ensure chunkPriority='recent' was emitted for Page 1
+      const recentEmit = emittedEvents.find(
+        (e) => e.event === 'chat:updated' && e.payload?.chunkPriority === 'recent',
+      );
+      expect(recentEmit).toBeTruthy();
+
+      // Now wait for entire background queue to finish cleanly
+      await ctx.whatsapp.waitForHistorySyncIdle();
+
+      const doneSync = ctx.whatsapp.getStatus().historySync;
+      expect(doneSync?.syncing).toBe(false);
+      expect(doneSync?.progress).toBe(100);
+      expect(doneSync?.phase).toBe('idle');
+      expect(doneSync?.pendingChunks).toBe(0);
+      expect(doneSync?.syncedChats).toBe(80);
+      expect(doneSync?.syncedMessages).toBe(600);
+      expect(aiSpy).not.toHaveBeenCalled();
+
+      // Verify Page 4 (oldest chats) and deep archive messages on chat #80 are all present
+      const page4 = await request(ctx.app)
+        .get('/api/conversations?tab=all&page=4&limit=25')
+        .expect(200);
+      expect(page4.body.pagination.total).toBe(80);
+      expect(page4.body.conversations).toHaveLength(5);
+
+      const chat80Detail = await request(ctx.app)
+        .get(`/api/conversations/${encodeURIComponent(newestJid)}?limit=50`)
+        .expect(200);
+      expect(chat80Detail.body.messagePagination.total).toBe(205);
+      expect(chat80Detail.body.messages).toHaveLength(50);
+    } finally {
+      emitSpy.mockRestore();
+      await ctx.whatsapp.shutdown();
+      ctx.orchestrator.clearAllTimers();
+      ctx.db.close();
+    }
+  });
+
+  it('cancels queued background history chunks cleanly on shutdown', async () => {
+    const ctx = createApp({ dbPath: ':memory:' });
+    ctx.whatsapp.setHistoryChunkYieldMs(50);
+
+    try {
+      const baseTs = 1715000000;
+      const chats = Array.from({ length: 75 }, (_, idx) => ({
+        id: `62833000${String(idx + 1).padStart(4, '0')}@s.whatsapp.net`,
+        name: `Cancel Test ${idx + 1}`,
+        conversationTimestamp: baseTs + idx * 60,
+      }));
+      ctx.whatsapp.enqueueHistorySyncPayload({ chats, isLatest: true });
+      await ctx.whatsapp.shutdown();
+      await ctx.whatsapp.waitForHistorySyncIdle();
+      // Should stop cleanly without processing all remaining chunks after shutdown
+      expect(ctx.repo.listConversationsPaginated({ tab: 'all', page: 1, limit: 100 }).pagination.total).toBeLessThan(75);
+    } finally {
+      ctx.orchestrator.clearAllTimers();
+      ctx.db.close();
+    }
+  });
 });

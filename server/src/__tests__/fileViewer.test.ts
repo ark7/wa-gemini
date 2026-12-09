@@ -45,7 +45,7 @@ describe('File Viewer (Doc & Sheet), Local Media Range Streaming, Sync Nama & WA
     expect(classifyViewerKind('application/vnd.google-apps.spreadsheet', 'Harga')).toBe('sheet');
     expect(classifyViewerKind('image/png', 'foto.png')).toBeNull();
 
-    // 1-row CSV should still preserve data as a visible row instead of empty rows[]
+    // 1-row CSV should use standard spreadsheet column letters (A, B, C) and keep Row 1 in rows[]
     const singleRowParsed = await parseFileForViewer({
       buffer: Buffer.from('Paket Pro,Rp 599.000,Tersedia'),
       fileName: 'single.csv',
@@ -54,7 +54,8 @@ describe('File Viewer (Doc & Sheet), Local Media Range Streaming, Sync Nama & WA
     });
     expect(singleRowParsed.kind).toBe('sheet');
     if (singleRowParsed.kind === 'sheet') {
-      expect(singleRowParsed.sheets[0].headers).toEqual(['Kolom 1', 'Kolom 2', 'Kolom 3']);
+      expect(singleRowParsed.sheets[0].headers).toEqual(['A', 'B', 'C']);
+      expect(singleRowParsed.sheets[0].startRow).toBe(1);
       expect(singleRowParsed.sheets[0].rows).toEqual([['Paket Pro', 'Rp 599.000', 'Tersedia']]);
     }
 
@@ -109,9 +110,13 @@ describe('File Viewer (Doc & Sheet), Local Media Range Streaming, Sync Nama & WA
     if (sheetParsed.kind === 'sheet') {
       expect(sheetParsed.sheets).toHaveLength(2);
       expect(sheetParsed.sheets[0].name).toBe('Harga');
-      expect(sheetParsed.sheets[0].headers).toEqual(['SKU', 'Nama', 'Harga', 'Diskon']);
-      expect(sheetParsed.sheets[0].rows[0]).toEqual(['P01', 'Paket Pro', '599000', '15%']);
+      expect(sheetParsed.sheets[0].headers).toEqual(['A', 'B', 'C', 'D']);
+      expect(sheetParsed.sheets[0].startRow).toBe(1);
+      expect(sheetParsed.sheets[0].totalRows).toBe(3);
+      expect(sheetParsed.sheets[0].rows[0]).toEqual(['SKU', 'Nama', 'Harga', 'Diskon']);
+      expect(sheetParsed.sheets[0].rows[1]).toEqual(['P01', 'Paket Pro', '599000', '15%']);
       expect(sheetParsed.sheets[1].name).toBe('Ongkir');
+      expect(sheetParsed.sheets[1].headers).toEqual(['A', 'B']);
     }
   });
 
@@ -136,8 +141,9 @@ describe('File Viewer (Doc & Sheet), Local Media Range Streaming, Sync Nama & WA
         .query({ path: csvPath })
         .expect(200);
       expect(readRes.body.kind).toBe('sheet');
-      expect(readRes.body.sheets[0].headers).toEqual(['Paket', 'Harga', 'Bonus']);
-      expect(readRes.body.sheets[0].rows[0]).toEqual(['Pro', '599000', 'Gratis Setup']);
+      expect(readRes.body.sheets[0].headers).toEqual(['A', 'B', 'C']);
+      expect(readRes.body.sheets[0].rows[0]).toEqual(['Paket', 'Harga', 'Bonus']);
+      expect(readRes.body.sheets[0].rows[1]).toEqual(['Pro', '599000', 'Gratis Setup']);
 
       // 2. Parse uploaded TXT via POST /api/local-files/parse-upload
       const uploadRes = await request(ctx.app)
@@ -306,13 +312,19 @@ describe('File Viewer (Doc & Sheet), Local Media Range Streaming, Sync Nama & WA
     });
     expect(parseGoogleUrl('https://example.com/not-google')).toBeNull();
 
-    // Build an XLSX workbook with cell comments/notes (Google Sheets Notes)
+    // Build an XLSX workbook with merged title banner on Row 1, blank separator row,
+    // and cell comments/notes on BOTH Row 1 (A1) and Row 4 (B4)
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([
+      ['DAFTAR HARGA PROMO 2026', ''],
+      ['', ''],
       ['Produk', 'Harga'],
       ['Paket Pro', 'Rp 599.000'],
+      ['', ''],
     ]);
-    ws['B2'].c = [{ a: 'Admin', t: 'Catatan promo khusus reseller bulan ini' }];
+    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 1 } }];
+    ws['A1'].c = [{ a: 'Manager', t: 'Berlaku hingga akhir bulan' }];
+    ws['B4'].c = [{ a: 'Admin', t: 'Catatan promo khusus reseller bulan ini' }];
     XLSX.utils.book_append_sheet(wb, ws, 'Pricelist');
     const xlsxBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 
@@ -344,9 +356,17 @@ describe('File Viewer (Doc & Sheet), Local Media Range Streaming, Sync Nama & WA
 
       expect(openRes.body.kind).toBe('sheet');
       expect(openRes.body.name).toBe('Daftar Harga 2026');
-      expect(openRes.body.sheets[0].headers).toEqual(['Produk', 'Harga']);
-      expect(openRes.body.sheets[0].rows[0]).toEqual(['Paket Pro', 'Rp 599.000']);
-      expect(openRes.body.sheets[0].cellNotes?.['0:1']).toContain(
+      expect(openRes.body.sheets[0].headers).toEqual(['A', 'B']);
+      expect(openRes.body.sheets[0].startRow).toBe(1);
+      // Trailing blank row trimmed, internal blank Row 2 preserved -> 4 rows total
+      expect(openRes.body.sheets[0].totalRows).toBe(4);
+      expect(openRes.body.sheets[0].rows[0]).toEqual(['DAFTAR HARGA PROMO 2026', '']);
+      expect(openRes.body.sheets[0].rows[1]).toEqual(['', '']);
+      expect(openRes.body.sheets[0].rows[2]).toEqual(['Produk', 'Harga']);
+      expect(openRes.body.sheets[0].rows[3]).toEqual(['Paket Pro', 'Rp 599.000']);
+      expect(openRes.body.sheets[0].merges).toEqual([{ r: 0, c: 0, rowSpan: 1, colSpan: 2 }]);
+      expect(openRes.body.sheets[0].cellNotes?.['0:0']).toContain('Berlaku hingga akhir bulan');
+      expect(openRes.body.sheets[0].cellNotes?.['3:1']).toContain(
         'Catatan promo khusus reseller bulan ini',
       );
 

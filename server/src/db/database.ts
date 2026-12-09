@@ -46,7 +46,9 @@ export function createDatabase(dbPath?: string): DatabaseSync {
   const db = new DatabaseSync(resolvedPath);
   if (resolvedPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA synchronous = NORMAL;');
   }
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA foreign_keys = ON;');
 
   db.exec(`
@@ -84,6 +86,7 @@ export function createDatabase(dbPath?: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_conv_unanswered ON conversations(is_unanswered, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_conv_supervisor ON conversations(needs_supervisor, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_conv_stage ON conversations(lead_stage);
+    CREATE INDEX IF NOT EXISTS idx_conv_last_msg ON conversations(last_message_at DESC, updated_at DESC);
 
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,
@@ -104,6 +107,7 @@ export function createDatabase(dbPath?: string): DatabaseSync {
     );
 
     CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_jid, created_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_msg_conv_desc ON messages(conversation_jid, created_at DESC, id DESC);
 
     CREATE TABLE IF NOT EXISTS drafts (
       id TEXT PRIMARY KEY,

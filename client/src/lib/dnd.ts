@@ -122,19 +122,14 @@ export function detectViewerTab(mimeType?: string | null, fileName?: string | nu
   return null;
 }
 
-export function formatSheetRowsForChat(headers: string[], rows: string[][]): string {
+export function formatSheetRowsForChat(_headers: string[], rows: string[][]): string {
   return rows
-    .map((row) => {
-      const parts: string[] = [];
-      const maxLen = Math.max(headers.length, row.length);
-      for (let i = 0; i < maxLen; i += 1) {
-        const val = (row[i] ?? '').trim();
-        if (!val) continue;
-        const col = (headers[i] ?? `Kolom ${i + 1}`).trim();
-        parts.push(`${col}: ${val}`);
-      }
-      return parts.join(' | ');
-    })
+    .map((row) =>
+      row
+        .map((cell) => (cell ?? '').trim())
+        .filter(Boolean)
+        .join(' | '),
+    )
     .filter(Boolean)
     .join('\n');
 }

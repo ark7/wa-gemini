@@ -169,17 +169,34 @@ export function WhatsAppConnectView({
                   </p>
                   {waStatus.historySync &&
                     (waStatus.historySync.syncing || waStatus.historySync.syncedChats > 0) && (
-                      <div className="mx-auto max-w-sm rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                      <div className="mx-auto max-w-md space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
                         {waStatus.historySync.syncing ? (
-                          <span className="inline-flex items-center gap-1.5 font-medium">
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
-                            Menyinkronkan riwayat chat...{' '}
-                            {waStatus.historySync.progress !== null
-                              ? `${waStatus.historySync.progress}% · `
-                              : ''}
-                            {waStatus.historySync.syncedChats} chat,{' '}
-                            {waStatus.historySync.syncedMessages} pesan
-                          </span>
+                          <>
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-600" />
+                              {waStatus.historySync.recentReady
+                                ? 'Halaman terbaru siap di Inbox · Sinkron arsip'
+                                : 'Memuat halaman chat terbaru...'}
+                              {waStatus.historySync.totalPages && waStatus.historySync.totalPages > 1
+                                ? ` hal. ${Math.min(waStatus.historySync.currentPage || 1, waStatus.historySync.totalPages)}/${waStatus.historySync.totalPages}`
+                                : ''}
+                              {waStatus.historySync.progress !== null
+                                ? ` (${waStatus.historySync.progress}%)`
+                                : ''}{' '}
+                              · {waStatus.historySync.syncedChats} chat,{' '}
+                              {waStatus.historySync.syncedMessages} pesan
+                            </span>
+                            {waStatus.historySync.progress !== null && (
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-emerald-100">
+                                <div
+                                  className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                                  style={{
+                                    width: `${Math.min(100, Math.max(4, waStatus.historySync.progress))}%`,
+                                  }}
+                                />
+                              </div>
+                            )}
+                          </>
                         ) : (
                           <span className="font-medium">
                             Sinkronisasi selesai: {waStatus.historySync.syncedChats} chat,{' '}

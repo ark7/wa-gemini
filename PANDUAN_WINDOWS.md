@@ -36,8 +36,10 @@ Cocok untuk seluruh PC/laptop tim Customer Service (Windows 10/11 64-bit, **tanp
 
 ---
 
-## Ringkasan Fitur & Panduan Interaktif (v1.3.5)
+## Ringkasan Fitur & Panduan Interaktif (v1.3.6)
 
+- **Sinkronisasi Pesan Per-Halaman & Chunked (Prioritas Halaman Terbaru)**: saat WhatsApp terhubung, **Halaman 1 (25 chat terbaru)** langsung tersedia & bisa dipakai CS seketika, sementara halaman arsip lama disinkronkan bertahap di background dengan progress bar per halaman tanpa membuat UI lag.
+- **Sheet Viewer Grid Spreadsheet Biasa**: tampilan pratinjau Google Sheets / Excel kini memakai kolom standar **`A, B, C, ...`** & nomor baris **`1, 2, 3, ...`** (tanpa memotong Baris 1 menjadi header kolom), mendukung merged cells, baris pemisah, Note di baris mana pun, dan salin baris bersih ke chat.
 - **Portable & Installer Super Ringkas & Smooth**: backend dikemas menjadi 1 file tunggal (`esbuild`) dan berjalan di atas Node.js 22 bawaan Electron (memangkas ~5.900 file lepas & ratusan MB beban ekstraksi), dilengkapi splash screen instan saat buka Portable `.exe`, opsi **Portable Folder `.zip`** tanpa ekstraksi ulang, serta proteksi anti-crash untuk error retry WhatsApp/Baileys transien.
 - **Edit & Hapus Pesan 2-Arah WhatsApp**: arahkan kursor ke gelembung chat untuk **Edit inline** pesan teks keluar (batas 15 menit WhatsApp, tampil label `(diedit)`) atau **Hapus pesan** (*Hapus untuk Semua Orang* di WhatsApp maupun *Hapus di WA-Gemini Saja*), plus sinkronisasi 2-arah bila diedit/dihapus dari WhatsApp Web atau HP.
 - **Informasi Versi & Deteksi Update Otomatis**: nomor versi tampil jelas di Sidebar, judul window, System Tray, dan jendela splash startup; dilengkapi auto-check update di background, tombol `Cek` 1-klik, dan banner notifikasi saat rilis baru tersedia.

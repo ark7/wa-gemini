@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpCircle, X } from 'lucide-react';
 import { api } from './lib/api';
 import { getSocket } from './lib/socket';
@@ -47,6 +47,9 @@ export function App() {
   );
   const [guideSubTabNonce, setGuideSubTabNonce] = useState(0);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [detailRefreshSignal, setDetailRefreshSignal] = useState(0);
+  const selectedJidRef = useRef<string | null>(selectedJid);
+  selectedJidRef.current = selectedJid;
   const [guideOpen, setGuideOpen] = useState<boolean>(() => {
     try {
       return localStorage.getItem('wa_gemini_guide_open') === 'true';
@@ -165,9 +168,37 @@ export function App() {
     refreshGlobal();
     const socket = getSocket();
 
-    const bump = () => {
-      setRefreshSignal((n) => n + 1);
+    let bgThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastBgRefreshAt = 0;
+
+    const triggerSummaryRefresh = () => {
       api.getDashboardSummary().then(setSummary).catch(() => {});
+    };
+
+    const bump = () => {
+      if (bgThrottleTimer) {
+        clearTimeout(bgThrottleTimer);
+        bgThrottleTimer = null;
+      }
+      setRefreshSignal((n) => n + 1);
+      setDetailRefreshSignal((n) => n + 1);
+      triggerSummaryRefresh();
+    };
+
+    const scheduleBackgroundListRefresh = () => {
+      const now = Date.now();
+      const elapsed = now - lastBgRefreshAt;
+      const run = () => {
+        bgThrottleTimer = null;
+        lastBgRefreshAt = Date.now();
+        setRefreshSignal((n) => n + 1);
+        triggerSummaryRefresh();
+      };
+      if (elapsed >= 1500) {
+        run();
+      } else if (!bgThrottleTimer) {
+        bgThrottleTimer = setTimeout(run, 1500 - elapsed);
+      }
     };
 
     const onUpdaterStatus = (next: UpdaterStatus) => {
@@ -187,15 +218,49 @@ export function App() {
         lastError: null,
       })),
     );
+    // Progress-only update: keeps sync banner & progress bar live without triggering API refetch storms
     const onHistorySync = (historySync: HistorySyncStatus) => {
       setWaStatus((prev) => ({ ...prev, historySync }));
-      bump();
     };
+
+    const onChatUpdated = (payload?: {
+      historySync?: HistorySyncStatus;
+      chunkPriority?: 'recent' | 'background' | 'final';
+      touchedJids?: string[];
+    }) => {
+      if (payload?.historySync) {
+        setWaStatus((prev) => ({ ...prev, historySync: payload.historySync }));
+      }
+      const activeJid = selectedJidRef.current;
+      const touchesActive =
+        !payload?.touchedJids ||
+        !activeJid ||
+        payload.touchedJids.includes(activeJid);
+
+      if (payload?.chunkPriority === 'background') {
+        scheduleBackgroundListRefresh();
+        if (activeJid && payload.touchedJids?.includes(activeJid)) {
+          setDetailRefreshSignal((n) => n + 1);
+        }
+        return;
+      }
+
+      if (bgThrottleTimer) {
+        clearTimeout(bgThrottleTimer);
+        bgThrottleTimer = null;
+      }
+      setRefreshSignal((n) => n + 1);
+      if (touchesActive) {
+        setDetailRefreshSignal((n) => n + 1);
+      }
+      triggerSummaryRefresh();
+    };
+
     socket.on('wa:history_sync', onHistorySync);
     socket.on('message:new', bump);
     socket.on('message:updated', bump);
     socket.on('message:deleted', bump);
-    socket.on('chat:updated', bump);
+    socket.on('chat:updated', onChatUpdated);
     socket.on('draft:new', bump);
     socket.on('contacts:updated', bump);
     socket.on('tags:updated', bump);
@@ -204,6 +269,9 @@ export function App() {
     socket.on('updater:status', onUpdaterStatus);
 
     return () => {
+      if (bgThrottleTimer) {
+        clearTimeout(bgThrottleTimer);
+      }
       socket.off('wa:status');
       socket.off('wa:qr');
       socket.off('wa:connected');
@@ -211,7 +279,7 @@ export function App() {
       socket.off('message:new', bump);
       socket.off('message:updated', bump);
       socket.off('message:deleted', bump);
-      socket.off('chat:updated', bump);
+      socket.off('chat:updated', onChatUpdated);
       socket.off('draft:new', bump);
       socket.off('contacts:updated', bump);
       socket.off('tags:updated', bump);
@@ -304,6 +372,7 @@ export function App() {
                 selectedJid={selectedJid}
                 onSelectJid={setSelectedJid}
                 refreshSignal={refreshSignal}
+                detailRefreshSignal={detailRefreshSignal}
                 waStatus={waStatus}
                 onSamplesChanged={() => setRefreshSignal((n) => n + 1)}
                 onOpenSetup={() => handleSelectNavTab('guide')}
