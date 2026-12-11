@@ -36,8 +36,11 @@ Cocok untuk seluruh PC/laptop tim Customer Service (Windows 10/11 64-bit, **tanp
 
 ---
 
-## Ringkasan Fitur & Panduan Interaktif (v1.3.6)
+## Ringkasan Fitur & Panduan Interaktif (v1.3.7)
 
+- **Global AI Answer (Bantu Jawab Otomatis + Jeda Saat Supervisor Aktif)**: saklar global **AI Answer** di bagian atas halaman **Inbox** dengan durasi tunggu pilihan (`30 dtk`–`5 mnt` / kustom); saat **NONAKTIF** 100% balasan dihandle supervisor, dan saat **AKTIF** AI otomatis membantu menjawab sesuai Knowledge Base bila supervisor belum sempat merespon, serta otomatis **dijeda sementara** begitu supervisor mulai mengetik/merespon agar tidak terjadi balasan ganda.
+- **Alarm & Warning SLA Pesan Belum Tertangani (Preset)**: kirim peringatan bertahap (**INFO / WARNING / ALARM KRITIS**) ke nomor WhatsApp supervisor/manager tertentu saat pesan customer melewati batas menit tunggu, lengkap dengan 3 preset bawaan, preset kustom, guardrails jam operasional, tombol **Tes Kirim WA**, dan riwayat log alarm di halaman **Pengaturan**.
+- **2-Way Reply Bubble, Keterangan Tanggal Chat, Video Cepat, Tab Panduan Pojok Bawah & Stabilitas Koneksi WA**: tombol hover **Balas** (quote native WhatsApp 2-arah + klik quote untuk lompat ke pesan asli), pemisah tanggal (`Hari Ini` / `Kemarin` / tanggal lengkap) + tooltip waktu di tiap pesan, disk-streaming upload + Baileys `mediaCache` + lazy video player agar kirim video tetap kencang, tab vertikal tipis `PANDUAN` di pojok kanan bawah tanpa menutupi panel, serta hardening kestabilan sesi WhatsApp agar tidak mudah terputus mendadak.
 - **Sinkronisasi Pesan Per-Halaman & Chunked (Prioritas Halaman Terbaru)**: saat WhatsApp terhubung, **Halaman 1 (25 chat terbaru)** langsung tersedia & bisa dipakai CS seketika, sementara halaman arsip lama disinkronkan bertahap di background dengan progress bar per halaman tanpa membuat UI lag.
 - **Sheet Viewer Grid Spreadsheet Biasa**: tampilan pratinjau Google Sheets / Excel kini memakai kolom standar **`A, B, C, ...`** & nomor baris **`1, 2, 3, ...`** (tanpa memotong Baris 1 menjadi header kolom), mendukung merged cells, baris pemisah, Note di baris mana pun, dan salin baris bersih ke chat.
 - **Portable & Installer Super Ringkas & Smooth**: backend dikemas menjadi 1 file tunggal (`esbuild`) dan berjalan di atas Node.js 22 bawaan Electron (memangkas ~5.900 file lepas & ratusan MB beban ekstraksi), dilengkapi splash screen instan saat buka Portable `.exe`, opsi **Portable Folder `.zip`** tanpa ekstraksi ulang, serta proteksi anti-crash untuk error retry WhatsApp/Baileys transien.

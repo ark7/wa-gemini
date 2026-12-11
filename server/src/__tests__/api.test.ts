@@ -118,7 +118,11 @@ describe('WA-Gemini End-to-End API', () => {
       expect(anonRes.status).toBe(200);
       expect(anonRes.body.turns).toHaveLength(2);
 
-      // 7. Switch conversation to Auto mode and send another incoming message -> AI replies automatically
+      // 7. Enable Global AI Answer, switch conversation to Auto mode and send another incoming message -> AI replies automatically
+      await request(ctx.app)
+        .put('/api/settings')
+        .send({ ai_auto_answer_enabled: 'true' });
+
       await request(ctx.app)
         .patch(`/api/conversations/${encodeURIComponent(jid)}/mode`)
         .send({ ai_mode: 'auto' });

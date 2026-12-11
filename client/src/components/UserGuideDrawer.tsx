@@ -124,11 +124,9 @@ export function UserGuideDrawer({
         type="button"
         onClick={onToggle}
         title="Buka Panduan & Contoh Use Case Menu Ini"
-        className="fixed top-1/2 right-0 z-40 flex -translate-y-1/2 items-center gap-1.5 rounded-l-2xl border border-r-0 border-indigo-200 bg-white py-3 pr-2.5 pl-3 text-xs font-bold text-indigo-700 shadow-lg transition hover:bg-indigo-50"
+        className="fixed right-0 bottom-3 z-40 rounded-l-lg border border-r-0 border-indigo-200/90 bg-white/95 px-1.5 py-2.5 text-[10px] font-bold tracking-widest text-indigo-700 shadow-md backdrop-blur-xs transition hover:bg-indigo-600 hover:text-white"
       >
-        <ChevronLeft className="h-4 w-4 text-indigo-500" />
-        <BookOpen className="h-4 w-4 text-indigo-600" />
-        <span className="[writing-mode:vertical-rl] rotate-180 tracking-wide">Panduan</span>
+        <span className="block [writing-mode:vertical-rl] rotate-180">PANDUAN</span>
       </button>
     );
   }

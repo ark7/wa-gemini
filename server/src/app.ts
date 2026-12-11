@@ -15,6 +15,7 @@ import { RagService } from './services/rag.js';
 import { TrainerService } from './services/trainer.js';
 import { WhatsAppService } from './services/whatsapp.js';
 import { OrchestratorService } from './services/orchestrator.js';
+import { SlaAlarmService } from './services/slaAlarm.js';
 import { GoogleDriveService } from './services/gdrive.js';
 import { LocalFilesService } from './services/localFiles.js';
 import { WorkspaceSyncService } from './services/workspaceSync.js';
@@ -27,6 +28,7 @@ import { createKnowledgeRouter } from './routes/knowledge.js';
 import { createTrainingRouter } from './routes/training.js';
 import { createDashboardRouter } from './routes/dashboard.js';
 import { createSettingsRouter } from './routes/settings.js';
+import { createSlaAlarmsRouter } from './routes/slaAlarms.js';
 import { createGDriveRouter } from './routes/gdrive.js';
 import { createLocalFilesRouter } from './routes/localFiles.js';
 import { createUpdaterRouter } from './routes/updater.js';
@@ -49,6 +51,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const gdrive = new GoogleDriveService(repo);
   const localFiles = new LocalFilesService(repo);
   const orchestrator = new OrchestratorService(repo, llm, rag, trainer, whatsapp, gdrive, localFiles);
+  const slaAlarm = new SlaAlarmService(repo, whatsapp);
   const workspaceSync = new WorkspaceSyncService(repo, gdrive, rag);
   const updater = new UpdaterService(repo, options.projectRoot);
 
@@ -79,6 +82,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   whatsapp.attachSocketServer(io);
   orchestrator.attachSocketServer(io);
+  slaAlarm.attachSocketServer(io);
   updater.attachSocketServer(io);
 
   app.use(cors());
@@ -106,10 +110,23 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use('/api/knowledge', createKnowledgeRouter(repo, rag, kbSources, io));
   app.use('/api', createTrainingRouter(repo, trainer));
   app.use('/api/dashboard', createDashboardRouter(repo));
-  app.use('/api/settings', createSettingsRouter(repo, llm));
+  app.use(
+    '/api/settings',
+    createSettingsRouter(repo, llm, {
+      onSettingsChanged: () => orchestrator.onGlobalAutoAnswerConfigChanged(),
+    }),
+  );
+  app.use('/api/sla-alarms', createSlaAlarmsRouter(slaAlarm));
   app.use('/api/gdrive', createGDriveRouter(repo, gdrive, workspaceSync, io));
   app.use('/api/local-files', createLocalFilesRouter(localFiles));
   app.use('/api/updater', createUpdaterRouter(repo, updater));
+
+  // Explicit JSON 404 for unknown /api routes so they never fall through to index.html (200 OK)
+  app.use('/api', (_req, res) => {
+    res.status(404).json({
+      error: 'Endpoint API tidak ditemukan. Pastikan server WA-Gemini sudah di-restart ke versi terbaru.',
+    });
+  });
 
   // Serve client production build if available
   const envProjectRoot = process.env.WA_GEMINI_PROJECT_ROOT?.trim();
@@ -142,6 +159,7 @@ export function createApp(options: CreateAppOptions = {}) {
     trainer,
     whatsapp,
     orchestrator,
+    slaAlarm,
     gdrive,
     localFiles,
     workspaceSync,

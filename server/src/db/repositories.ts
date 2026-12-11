@@ -28,6 +28,8 @@ import type {
   MessagePagination,
   MessageSender,
   Persona,
+  SlaAlarmLevel,
+  SlaAlarmLogItem,
   RagSourceRef,
   SavedContact,
   ScenarioTag,
@@ -1009,6 +1011,10 @@ export class AppRepository {
     media_mime?: string | null;
     media_drive_id?: string | null;
     media_local_path?: string | null;
+    quoted_message_id?: string | null;
+    quoted_wa_message_id?: string | null;
+    quoted_sender?: MessageSender | null;
+    quoted_content?: string | null;
     created_at?: number;
   }): ChatMessage {
     const id = input.id || randomUUID();
@@ -1018,8 +1024,9 @@ export class AppRepository {
       .prepare(
         `INSERT INTO messages (
           id, wa_message_id, conversation_jid, sender, content, directive_used, rag_sources_json, persona_name,
-          media_type, media_name, media_mime, media_drive_id, media_local_path, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          media_type, media_name, media_mime, media_drive_id, media_local_path,
+          quoted_message_id, quoted_wa_message_id, quoted_sender, quoted_content, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1035,6 +1042,10 @@ export class AppRepository {
         input.media_mime ?? null,
         input.media_drive_id ?? null,
         input.media_local_path ?? null,
+        input.quoted_message_id ?? null,
+        input.quoted_wa_message_id ?? null,
+        input.quoted_sender ?? null,
+        input.quoted_content ?? null,
         created_at,
       );
 
@@ -1070,6 +1081,10 @@ export class AppRepository {
       media_mime: input.media_mime ?? null,
       media_drive_id: input.media_drive_id ?? null,
       media_local_path: input.media_local_path ?? null,
+      quoted_message_id: input.quoted_message_id ?? null,
+      quoted_wa_message_id: input.quoted_wa_message_id ?? null,
+      quoted_sender: input.quoted_sender ?? null,
+      quoted_content: input.quoted_content ?? null,
       edited_at: null,
       deleted_at: null,
       created_at,
@@ -1093,6 +1108,10 @@ export class AppRepository {
       media_mime: r.media_mime ?? null,
       media_drive_id: r.media_drive_id ?? null,
       media_local_path: r.media_local_path ?? null,
+      quoted_message_id: r.quoted_message_id ?? null,
+      quoted_wa_message_id: r.quoted_wa_message_id ?? null,
+      quoted_sender: r.quoted_sender ?? null,
+      quoted_content: r.quoted_content ?? null,
       edited_at: r.edited_at ?? null,
       deleted_at: r.deleted_at ?? null,
       created_at: r.created_at,
@@ -1274,6 +1293,9 @@ export class AppRepository {
       mediaType?: ChatMessage['media_type'];
       mediaName?: string | null;
       mediaMime?: string | null;
+      quotedWaMessageId?: string | null;
+      quotedSender?: MessageSender | null;
+      quotedContent?: string | null;
       timestamp: number;
     }>;
     defaultAiMode: AiMode;
@@ -1397,8 +1419,9 @@ export class AppRepository {
       const insertMsgIgnoreStmt = this.db.prepare(
         `INSERT OR IGNORE INTO messages (
           id, wa_message_id, conversation_jid, sender, content, directive_used, rag_sources_json,
-          persona_name, media_type, media_name, media_mime, media_drive_id, media_local_path, created_at
-        ) VALUES (?, ?, ?, ?, ?, '', '[]', '', ?, ?, ?, NULL, NULL, ?)`,
+          persona_name, media_type, media_name, media_mime, media_drive_id, media_local_path,
+          quoted_wa_message_id, quoted_sender, quoted_content, created_at
+        ) VALUES (?, ?, ?, ?, ?, '', '[]', '', ?, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
       );
       const findFallbackDupStmt = this.db.prepare(
         `SELECT 1 FROM messages
@@ -1472,6 +1495,9 @@ export class AppRepository {
           msg.mediaType ?? null,
           msg.mediaName ?? null,
           msg.mediaMime ?? null,
+          msg.quotedWaMessageId ?? null,
+          msg.quotedSender ?? null,
+          msg.quotedContent ?? null,
           msgTs,
         );
         if (Number(res.changes || 0) > 0) {
@@ -3197,6 +3223,110 @@ export class AppRepository {
       updatedConversations,
       savedContactsCount: contactRows.length,
     };
+  }
+
+  // ==================== SLA ALARMS ====================
+  listUnansweredForSlaAlarm(): Conversation[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM conversations
+         WHERE is_unanswered = 1 AND unanswered_since IS NOT NULL
+         ORDER BY unanswered_since ASC`,
+      )
+      .all() as unknown as Conversation[];
+    return rows;
+  }
+
+  getLastSlaAlarmLog(
+    conversationJid: string,
+    ruleId: string,
+    unansweredSince: number,
+    targetPhone: string,
+  ): SlaAlarmLogItem | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM sla_alarm_logs
+         WHERE conversation_jid = ?
+           AND rule_id = ?
+           AND unanswered_since = ?
+           AND target_phone = ?
+           AND status = 'sent'
+         ORDER BY sent_at DESC
+         LIMIT 1`,
+      )
+      .get(conversationJid, ruleId, unansweredSince, targetPhone) as unknown as
+      | SlaAlarmLogItem
+      | undefined;
+    return row || null;
+  }
+
+  insertSlaAlarmLog(input: {
+    conversation_jid: string;
+    customer_name: string;
+    customer_phone: string;
+    preset_id: string;
+    rule_id: string;
+    level: SlaAlarmLevel;
+    target_phone: string;
+    unanswered_since: number;
+    wait_minutes: number;
+    message_preview: string;
+    status: 'sent' | 'failed';
+    error_message?: string;
+    sent_at?: number;
+  }): SlaAlarmLogItem {
+    const id = randomUUID();
+    const sent_at = input.sent_at ?? Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO sla_alarm_logs (
+          id, conversation_jid, customer_name, customer_phone, preset_id, rule_id, level,
+          target_phone, unanswered_since, wait_minutes, message_preview, status, error_message, sent_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.conversation_jid,
+        input.customer_name,
+        input.customer_phone,
+        input.preset_id,
+        input.rule_id,
+        input.level,
+        input.target_phone,
+        input.unanswered_since,
+        input.wait_minutes,
+        input.message_preview,
+        input.status,
+        input.error_message || '',
+        sent_at,
+      );
+    return {
+      id,
+      conversation_jid: input.conversation_jid,
+      customer_name: input.customer_name,
+      customer_phone: input.customer_phone,
+      preset_id: input.preset_id,
+      rule_id: input.rule_id,
+      level: input.level,
+      target_phone: input.target_phone,
+      unanswered_since: input.unanswered_since,
+      wait_minutes: input.wait_minutes,
+      message_preview: input.message_preview,
+      status: input.status,
+      error_message: input.error_message || '',
+      sent_at,
+    };
+  }
+
+  listSlaAlarmLogs(limit = 50): SlaAlarmLogItem[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    return this.db
+      .prepare('SELECT * FROM sla_alarm_logs ORDER BY sent_at DESC LIMIT ?')
+      .all(safeLimit) as unknown as SlaAlarmLogItem[];
+  }
+
+  clearSlaAlarmLogs(): void {
+    this.db.prepare('DELETE FROM sla_alarm_logs').run();
   }
 }
 

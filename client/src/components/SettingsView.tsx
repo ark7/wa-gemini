@@ -14,6 +14,7 @@ import {
 import { api } from '../lib/api';
 import type { AiMode, LlmProvider, MaskedSettings } from '../types';
 import { GuideHelpButton } from './GuideHelpButton';
+import { SlaAlarmSettingsPanel } from './SlaAlarmSettingsPanel';
 
 interface SettingsViewProps {
   settings: MaskedSettings | null;
@@ -691,6 +692,8 @@ export function SettingsView({ settings, onSettingsUpdated }: SettingsViewProps)
           </div>
         </div>
       </form>
+
+      <SlaAlarmSettingsPanel />
     </div>
   );
 }

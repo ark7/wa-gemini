@@ -1,4 +1,5 @@
 import type {
+  AiAutoAnswerChatState,
   AiMode,
   AnonymizedTurn,
   ChatMessage,
@@ -32,6 +33,9 @@ import type {
   RagSourceRef,
   SavedContact,
   ScenarioTag,
+  SlaAlarmConfig,
+  SlaAlarmLevel,
+  SlaAlarmStatusResponse,
   Tag,
   TrainingSample,
   UpdateCheckResult,
@@ -119,6 +123,7 @@ export const api = {
       messages: ChatMessage[];
       messagePagination?: MessagePagination;
       pendingDraft: DraftMessage | null;
+      autoAnswerState?: AiAutoAnswerChatState;
     }>(`/api/conversations/${encodeURIComponent(jid)}${qStr ? `?${qStr}` : ''}`);
   },
 
@@ -160,6 +165,7 @@ export const api = {
       directiveUsed?: string;
       draftId?: string;
       ragSources?: RagSourceRef[];
+      replyToMessageId?: string;
     },
   ) =>
     request<{ message: ChatMessage; conversation: Conversation }>(
@@ -189,13 +195,19 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  sendDriveMedia: (jid: string, body: { fileId: string; caption?: string }) =>
+  sendDriveMedia: (
+    jid: string,
+    body: { fileId: string; caption?: string; replyToMessageId?: string },
+  ) =>
     request<{ message: ChatMessage; conversation: Conversation }>(
       `/api/conversations/${encodeURIComponent(jid)}/send-drive-media`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
 
-  sendLocalMedia: (jid: string, body: { filePath: string; caption?: string }) =>
+  sendLocalMedia: (
+    jid: string,
+    body: { filePath: string; caption?: string; replyToMessageId?: string },
+  ) =>
     request<{ message: ChatMessage; conversation: Conversation }>(
       `/api/conversations/${encodeURIComponent(jid)}/send-local-media`,
       { method: 'POST', body: JSON.stringify(body) },
@@ -206,11 +218,15 @@ export const api = {
     file: File,
     caption?: string,
     onProgress?: (percent: number, stage: 'uploading' | 'delivering') => void,
+    replyToMessageId?: string,
   ): Promise<{ message: ChatMessage; conversation: Conversation }> => {
     const form = new FormData();
     form.append('file', file);
     if (caption?.trim()) {
       form.append('caption', caption.trim());
+    }
+    if (replyToMessageId?.trim()) {
+      form.append('replyToMessageId', replyToMessageId.trim());
     }
     const url = `/api/conversations/${encodeURIComponent(jid)}/send-upload-media`;
     if (!onProgress) {
@@ -313,6 +329,12 @@ export const api = {
   markAnswered: (jid: string) =>
     request<{ conversation: Conversation }>(
       `/api/conversations/${encodeURIComponent(jid)}/mark-answered`,
+      { method: 'POST' },
+    ),
+
+  notifySupervisorActivity: (jid: string) =>
+    request<{ ok: boolean; autoAnswerState: AiAutoAnswerChatState }>(
+      `/api/conversations/${encodeURIComponent(jid)}/supervisor-activity`,
       { method: 'POST' },
     ),
 
@@ -642,6 +664,41 @@ export const api = {
     }>('/api/settings/9router-models', {
       method: 'POST',
       body: JSON.stringify(body || {}),
+    }),
+
+  // SLA Unanswered Message Alarm & Presets
+  getSlaAlarms: () => request<SlaAlarmStatusResponse>('/api/sla-alarms'),
+  updateSlaAlarms: (body: Partial<SlaAlarmConfig>) =>
+    request<SlaAlarmStatusResponse>('/api/sla-alarms', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  testSlaAlarm: (body: {
+    targetPhones: string[];
+    level?: SlaAlarmLevel;
+    messageTemplate?: string;
+    delayMinutes?: number;
+  }) =>
+    request<{
+      ok: boolean;
+      sentTo: string[];
+      failed: Array<{ phone: string; error: string }>;
+      preview: string;
+    }>('/api/sla-alarms/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  checkSlaAlarmsNow: () =>
+    request<{
+      checked: number;
+      sent: number;
+      failed: number;
+      skippedReason?: string;
+      snapshot: SlaAlarmStatusResponse;
+    }>('/api/sla-alarms/check-now', { method: 'POST' }),
+  clearSlaAlarmLogs: () =>
+    request<{ ok: boolean; snapshot: SlaAlarmStatusResponse }>('/api/sla-alarms/logs', {
+      method: 'DELETE',
     }),
 
   // Google Drive Workspace

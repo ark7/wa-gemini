@@ -241,14 +241,33 @@ export function WhatsAppConnectView({
             </div>
 
             {waStatus.status !== 'connected' && waStatus.lastError && (
-              <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <div
+                className={`mt-4 flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  waStatus.status === 'connecting'
+                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                    : 'border-rose-200 bg-rose-50 text-rose-800'
+                }`}
+              >
+                <AlertTriangle
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${
+                    waStatus.status === 'connecting' ? 'text-amber-600' : 'text-rose-600'
+                  }`}
+                />
                 <div className="space-y-1">
-                  <p className="font-semibold">Status Diagnostik Koneksi:</p>
+                  <p className="font-semibold">
+                    {waStatus.status === 'connecting'
+                      ? 'Menyambungkan Ulang WhatsApp Otomatis:'
+                      : 'Status Diagnostik Koneksi:'}
+                  </p>
                   <p className="leading-relaxed">{waStatus.lastError}</p>
-                  <p className="text-[11px] text-rose-700">
-                    Jika QR gagal muncul berulang kali, pastikan akses ke web.whatsapp.com tidak
-                    terblokir lalu klik &quot;Reset Sesi &amp; Buat QR Baru&quot;.
+                  <p
+                    className={`text-[11px] ${
+                      waStatus.status === 'connecting' ? 'text-amber-800' : 'text-rose-700'
+                    }`}
+                  >
+                    {waStatus.status === 'connecting'
+                      ? 'Sesi Anda tetap aman tersimpan. Tunggu beberapa detik atau klik "Tampilkan QR / Hubungkan" untuk menyambungkan sekarang.'
+                      : 'Jika QR gagal muncul berulang kali, pastikan akses ke web.whatsapp.com tidak terblokir lalu klik "Reset Sesi & Buat QR Baru".'}
                   </p>
                 </div>
               </div>

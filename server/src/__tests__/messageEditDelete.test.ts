@@ -1,8 +1,14 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.js';
 import { WHATSAPP_EDIT_WINDOW_MS } from '../services/orchestrator.js';
-import { extractBaileysProtocolAction } from '../services/whatsapp.js';
+import {
+  extractBaileysMessageSummary,
+  extractBaileysProtocolAction,
+} from '../services/whatsapp.js';
 
 describe('2-Way Message Edit & Delete (WhatsApp + Local)', () => {
   it('edits outgoing text message, updates last_message_text, and enforces WA edit rules', async () => {
@@ -227,6 +233,117 @@ describe('2-Way Message Edit & Delete (WhatsApp + Local)', () => {
     } finally {
       ctx.orchestrator.clearAllTimers();
       ctx.db.close();
+    }
+  });
+
+  it('supports 2-way WhatsApp Reply Bubble (inbound quoted extraction + outbound quoted text & disk-streamed media)', async () => {
+    // 1. Inbound Baileys quoted message extraction (text + media quote)
+    const inboundQuote = extractBaileysMessageSummary(
+      {
+        key: { remoteJid: '628111222333@s.whatsapp.net', id: 'WA-REPLY-IN-1', fromMe: false },
+        messageTimestamp: Math.floor(Date.now() / 1000),
+        message: {
+          extendedTextMessage: {
+            text: 'Yang ini masih ready kak?',
+            contextInfo: {
+              stanzaId: 'WA-TARGET-1',
+              participant: '628999888777@s.whatsapp.net',
+              quotedMessage: {
+                imageMessage: { caption: 'Paket Pro Rp 599rb' },
+              },
+            },
+          },
+        },
+      },
+      '628999888777',
+    );
+    expect(inboundQuote?.content).toBe('Yang ini masih ready kak?');
+    expect(inboundQuote?.quoted).toEqual({
+      waMessageId: 'WA-TARGET-1',
+      content: '[Gambar] Paket Pro Rp 599rb',
+      sender: 'supervisor',
+    });
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-gemini-reply-media-'));
+    const prevDataDir = process.env.WA_GEMINI_DATA_DIR;
+    process.env.WA_GEMINI_DATA_DIR = path.join(tmpRoot, 'data');
+
+    const ctx = createApp({ dbPath: ':memory:' });
+    const sendMsgSpy = vi.spyOn(ctx.whatsapp, 'sendMessage').mockResolvedValue('WA-OUT-QUOTE-1');
+    const sendMediaSpy = vi
+      .spyOn(ctx.whatsapp, 'sendMediaMessage')
+      .mockResolvedValue('WA-OUT-MEDIA-QUOTE-1');
+
+    try {
+      const jid = '628111222333@s.whatsapp.net';
+      ctx.repo.upsertConversationOnIncoming({
+        jid,
+        phone: '628111222333',
+        name: 'Kak Nisa',
+        messageText: 'Halo mau tanya paket Pro',
+        timestamp: Date.now() - 15_000,
+        defaultAiMode: 'hybrid',
+      });
+      const custMsg = ctx.repo.insertMessage({
+        wa_message_id: 'WA-CUST-ORIG-1',
+        conversation_jid: jid,
+        sender: 'customer',
+        content: 'Halo mau tanya paket Pro',
+        created_at: Date.now() - 15_000,
+      });
+
+      // 2. Outbound text reply bubble
+      const sendRes = await request(ctx.app)
+        .post(`/api/conversations/${encodeURIComponent(jid)}/send`)
+        .send({
+          content: 'Halo Kak, paket Pro ready hari ini ya!',
+          replyToMessageId: custMsg.id,
+        })
+        .expect(200);
+
+      expect(sendMsgSpy).toHaveBeenCalledWith(jid, 'Halo Kak, paket Pro ready hari ini ya!', {
+        simulateTyping: false,
+        quoted: {
+          waMessageId: 'WA-CUST-ORIG-1',
+          fromMe: false,
+          content: 'Halo mau tanya paket Pro',
+        },
+      });
+      expect(sendRes.body.message.quoted_message_id).toBe(custMsg.id);
+      expect(sendRes.body.message.quoted_wa_message_id).toBe('WA-CUST-ORIG-1');
+      expect(sendRes.body.message.quoted_sender).toBe('customer');
+      expect(sendRes.body.message.quoted_content).toBe('Halo mau tanya paket Pro');
+
+      // 3. Outbound disk-streamed upload video with replyToMessageId
+      const uploadRes = await request(ctx.app)
+        .post(`/api/conversations/${encodeURIComponent(jid)}/send-upload-media`)
+        .field('caption', 'Ini video demonya kak')
+        .field('replyToMessageId', custMsg.id)
+        .attach('file', Buffer.from('fake-mp4-video-stream'), {
+          filename: 'demo-produk.mp4',
+          contentType: 'video/mp4',
+        })
+        .expect(200);
+
+      expect(sendMediaSpy).toHaveBeenCalledTimes(1);
+      const mediaCallArg = sendMediaSpy.mock.calls[0][1];
+      // Disk-streaming multer must pass filePath on disk and NOT duplicate in-memory buffer
+      expect(mediaCallArg.filePath).toBeTruthy();
+      expect(fs.existsSync(mediaCallArg.filePath!)).toBe(true);
+      expect(mediaCallArg.buffer).toBeUndefined();
+      expect(mediaCallArg.quoted).toEqual({
+        waMessageId: 'WA-CUST-ORIG-1',
+        fromMe: false,
+        content: 'Halo mau tanya paket Pro',
+      });
+      expect(uploadRes.body.message.quoted_message_id).toBe(custMsg.id);
+      expect(uploadRes.body.message.quoted_content).toBe('Halo mau tanya paket Pro');
+    } finally {
+      if (prevDataDir === undefined) delete process.env.WA_GEMINI_DATA_DIR;
+      else process.env.WA_GEMINI_DATA_DIR = prevDataDir;
+      ctx.orchestrator.clearAllTimers();
+      ctx.db.close();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

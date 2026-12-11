@@ -224,6 +224,32 @@ export const USER_GUIDES: Record<NavTab, MenuGuide> = {
         result:
           'Status prospek dan label tersinkron rapi antara WA-Gemini dan WhatsApp Business asli tanpa input ganda.',
       },
+      {
+        id: 'inbox-ai-answer',
+        featureBadge: 'AI Answer Global & Jeda Otomatis',
+        keywords: [
+          'ai answer',
+          'auto answer',
+          'otomatis',
+          'jeda',
+          'pause',
+          'supervisor',
+          'timeout',
+          'mengetik',
+          'global',
+        ],
+        title: 'AI Answer Otomatis Saat Supervisor Sibuk + Jeda Otomatis Saat Merespon',
+        situation:
+          'Anda ingin AI membantu menjawab chat customer sesuai Knowledge Base bila supervisor belum sempat membalas dalam durasi tertentu, namun langsung berhenti sementara begitu supervisor mulai mengetik.',
+        steps: [
+          'Di bar atas halaman **Inbox Chat**, aktifkan saklar **AI Answer** dan pilih durasi tunggu (mis. `30 dtk`, `1 mnt`, `2 mnt`, `5 mnt`, atau detik kustom).',
+          'Jika **AI Answer NONAKTIF** (default), seluruh balasan 100% ditangani oleh supervisor (AI hanya menyusun draft manual bila diminta lewat Mixing Directive).',
+          'Saat **AI Answer AKTIF** dan supervisor mulai mengetik, melampirkan file, atau klik Reply di kotak pesan, timer AI otomatis **dijeda sementara** dan di-reset penuh agar tidak menabrak balasan Anda.',
+          'Jika supervisor akhirnya tidak jadi mengirim balasan melewati durasi tunggu tadi, AI otomatis aktif kembali untuk membantu menjawab sesuai Knowledge Base & batasan (atau eskalasi bila di luar wewenang).',
+        ],
+        result:
+          'Customer selalu mendapat respons cepat tanpa risiko jawaban ganda saat supervisor sedang aktif mengetik.',
+      },
     ],
     tips: [
       'Saat CS membalas manual di HP atau Inbox pada chat bermode Auto, chat otomatis berpindah ke Hybrid (jika Auto-Pause aktif) agar AI tidak menimpa percakapan Anda.',
@@ -593,6 +619,32 @@ export const USER_GUIDES: Record<NavTab, MenuGuide> = {
         ],
         result:
           'AI menunggu pelanggan selesai mengetik rentetan pesan sebelum merangkai 1 jawaban utuh, dan tidak pernah ikut nimbrung di chat grup maupun menimpa balasan manual CS.',
+      },
+      {
+        id: 'settings-sla-alarm',
+        featureBadge: 'Alarm & Warning SLA Preset',
+        keywords: [
+          'sla',
+          'alarm',
+          'warning',
+          'notifikasi',
+          'preset',
+          'eskalasi',
+          'terlambat',
+          'belum dibalas',
+          'nomor tujuan',
+        ],
+        title: 'Atur Alarm & Warning WhatsApp Multi-Level untuk Pesan Belum Tertangani',
+        situation:
+          'Anda ingin supervisor atau manager otomatis menerima pesan WhatsApp peringatan bila ada chat customer yang belum dibalas melewati batas menit tertentu.',
+        steps: [
+          'Gulir ke panel **"Alarm & Warning SLA Pesan Belum Tertangani"** di halaman Pengaturan.',
+          'Pilih salah satu **Preset bawaan** (Respon Cepat CS, Ketat/Promo, Santai) atau buat **Preset Baru** sesuai jam operasional toko.',
+          'Isi **Nomor WhatsApp Tujuan Alarm** (mis. `0812...` atau `62812...`) pada tiap level (Info / Warning / Alarm Kritis), sesuaikan durasi menit & template pesan, lalu uji dengan tombol **"Tes Kirim WA"**.',
+          'Aktifkan saklar **Alarm SLA** dan klik **"Simpan Alarm SLA"**; pantau riwayat pengiriman di tabel Riwayat Pengiriman Alarm.',
+        ],
+        result:
+          'Tidak ada lagi chat prospek yang terlewat berjam-jam karena tim langsung menerima peringatan bertahap ke nomor WhatsApp yang ditunjuk.',
       },
     ],
     tips: [

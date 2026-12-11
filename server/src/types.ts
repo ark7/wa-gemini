@@ -87,6 +87,10 @@ export interface ChatMessage {
   media_mime?: string | null;
   media_drive_id?: string | null;
   media_local_path?: string | null;
+  quoted_message_id?: string | null;
+  quoted_wa_message_id?: string | null;
+  quoted_sender?: MessageSender | null;
+  quoted_content?: string | null;
   edited_at?: number | null;
   deleted_at?: number | null;
   created_at: number;
@@ -258,10 +262,15 @@ export interface AppSettings {
   claude_model: string;
   claude_base_url: string;
   ai_enabled: string;
+  ai_auto_answer_enabled: string;
+  ai_auto_answer_delay_seconds: string;
   default_ai_mode: AiMode;
   debounce_ms: string;
   auto_pause_on_human_reply: string;
   ignore_groups: string;
+  sla_alarm_enabled: string;
+  sla_alarm_active_preset_id: string;
+  sla_alarm_presets_json: string;
   business_name: string;
   sales_persona_notes: string;
   closing_cta: string;
@@ -442,3 +451,68 @@ export interface SheetViewerData {
 }
 
 export type FileViewerPayload = DocViewerData | SheetViewerData;
+
+export interface AiAutoAnswerChatState {
+  jid: string;
+  status: 'idle' | 'scheduled' | 'paused_by_supervisor' | 'generating';
+  triggerAt: number | null;
+  pausedUntil: number | null;
+  delaySeconds: number;
+}
+
+export type SlaAlarmLevel = 'info' | 'warning' | 'alarm';
+
+export interface SlaAlarmRule {
+  id: string;
+  level: SlaAlarmLevel;
+  label: string;
+  delayMinutes: number;
+  targetPhones: string[];
+  messageTemplate: string;
+  enabled: boolean;
+}
+
+export interface SlaAlarmPreset {
+  id: string;
+  name: string;
+  description: string;
+  isBuiltIn?: boolean;
+  maxAgeHours: number;
+  repeatEveryMinutes: number;
+  ignoreSimulated: boolean;
+  workingHoursEnabled: boolean;
+  workStart: string;
+  workEnd: string;
+  workDays: number[];
+  rules: SlaAlarmRule[];
+}
+
+export interface SlaAlarmConfig {
+  enabled: boolean;
+  activePresetId: string;
+  presets: SlaAlarmPreset[];
+}
+
+export interface SlaAlarmLogItem {
+  id: string;
+  conversation_jid: string;
+  customer_name: string;
+  customer_phone: string;
+  preset_id: string;
+  rule_id: string;
+  level: SlaAlarmLevel;
+  target_phone: string;
+  unanswered_since: number;
+  wait_minutes: number;
+  message_preview: string;
+  status: 'sent' | 'failed';
+  error_message: string;
+  sent_at: number;
+}
+
+export interface SlaAlarmStatusResponse {
+  config: SlaAlarmConfig;
+  waConnected: boolean;
+  overdueCount: number;
+  logs: SlaAlarmLogItem[];
+}

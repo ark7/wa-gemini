@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createWhatsappRouter } from '../routes/whatsapp.js';
 import type { OrchestratorService } from '../services/orchestrator.js';
 import {
+  SimpleTtlCache,
   formatDisconnectError,
   resolveWaVersion,
   type WhatsAppService,
@@ -109,6 +110,31 @@ describe('WhatsApp Pairing Helpers & Routes', () => {
       expect(diag.message).toContain('logout');
       expect(diag.shouldStopReconnect).toBe(true);
       expect(diag.shouldClearUnregisteredAuth).toBe(true);
+    });
+
+    it('stops reconnect cleanly on connectionReplaced (440) without wiping auth', () => {
+      const diag = formatDisconnectError(DisconnectReason.connectionReplaced, 'Stream Errored (conflict)');
+      expect(diag.shouldStopReconnect).toBe(true);
+      expect(diag.shouldClearUnregisteredAuth).toBe(false);
+      expect(diag.message).toContain('440');
+    });
+  });
+
+  describe('SimpleTtlCache (mediaCache & msgRetryCounterCache)', () => {
+    it('stores, retrieves, evicts oldest on capacity overflow, and expires stale entries', async () => {
+      const cache = new SimpleTtlCache<string>(40, 2);
+      cache.set('k1', 'v1');
+      cache.set('k2', 'v2');
+      expect(cache.get('k1')).toBe('v1');
+      // Adding k3 evicts oldest (k1)
+      cache.set('k3', 'v3');
+      expect(cache.get('k1')).toBeUndefined();
+      expect(cache.get('k2')).toBe('v2');
+      expect(cache.get('k3')).toBe('v3');
+      // Wait for TTL expiry
+      await new Promise((r) => setTimeout(r, 55));
+      expect(cache.get('k2')).toBeUndefined();
+      expect(cache.get('k3')).toBeUndefined();
     });
   });
 

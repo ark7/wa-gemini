@@ -374,6 +374,8 @@ export function App() {
                 refreshSignal={refreshSignal}
                 detailRefreshSignal={detailRefreshSignal}
                 waStatus={waStatus}
+                settings={settings}
+                onSettingsUpdated={setSettings}
                 onSamplesChanged={() => setRefreshSignal((n) => n + 1)}
                 onOpenSetup={() => handleSelectNavTab('guide')}
               />

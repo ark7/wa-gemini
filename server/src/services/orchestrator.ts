@@ -1,6 +1,17 @@
 import type { Server as SocketServer } from 'socket.io';
 import { AppRepository, isLidJid, tryNormalizeWhatsAppPhone } from '../db/repositories.js';
-import type { AiMode, ChatMessage, Conversation, DraftMessage, MediaType, RagSourceRef, Tag } from '../types.js';
+import type {
+  AiAutoAnswerChatState,
+  AiMode,
+  AppSettings,
+  ChatMessage,
+  Conversation,
+  DraftMessage,
+  MediaType,
+  MessageSender,
+  RagSourceRef,
+  Tag,
+} from '../types.js';
 import {
   GOOGLE_DOC_MIME,
   GOOGLE_SHEET_MIME,
@@ -11,8 +22,18 @@ import { detectLocalMimeType, type LocalFilesService } from './localFiles.js';
 import type { RagService } from './rag.js';
 import type { TrainerService } from './trainer.js';
 
+export interface WhatsAppQuotedRef {
+  waMessageId: string;
+  fromMe: boolean;
+  content: string;
+}
+
 export interface WhatsAppGatewayInterface {
-  sendMessage(jid: string, text: string, options?: { simulateTyping?: boolean }): Promise<string | null>;
+  sendMessage(
+    jid: string,
+    text: string,
+    options?: { simulateTyping?: boolean; quoted?: WhatsAppQuotedRef },
+  ): Promise<string | null>;
   sendMediaMessage?(
     jid: string,
     input: {
@@ -22,6 +43,7 @@ export interface WhatsAppGatewayInterface {
       fileName: string;
       mimeType: string;
       caption?: string;
+      quoted?: WhatsAppQuotedRef;
     },
   ): Promise<string | null>;
   editMessage?(jid: string, waMessageId: string, newText: string): Promise<string | null>;
@@ -36,6 +58,11 @@ export const WHATSAPP_EDIT_WINDOW_MS = 15 * 60 * 1000;
 
 export class OrchestratorService {
   private readonly debounceTimers = new Map<string, NodeJS.Timeout>();
+  private readonly autoAnswerTimers = new Map<string, NodeJS.Timeout>();
+  private readonly supervisorActivityAt = new Map<string, number>();
+  private readonly autoAnswerStates = new Map<string, AiAutoAnswerChatState>();
+  private readonly autoAnswerInFlight = new Set<string>();
+  private autoAnswerDelayOverrideMs: number | null = null;
   private io: SocketServer | null = null;
 
   constructor(
@@ -52,10 +79,207 @@ export class OrchestratorService {
     this.io = io;
   }
 
+  setAutoAnswerDelayOverrideMs(ms: number | null) {
+    this.autoAnswerDelayOverrideMs = ms;
+  }
+
+  getAutoAnswerDelayMs(settings?: AppSettings): number {
+    if (this.autoAnswerDelayOverrideMs !== null) {
+      return Math.max(10, this.autoAnswerDelayOverrideMs);
+    }
+    const raw = Number(
+      settings?.ai_auto_answer_delay_seconds ?? this.repo.getSettings().ai_auto_answer_delay_seconds,
+    );
+    const seconds = Number.isFinite(raw) ? Math.min(3600, Math.max(10, Math.round(raw))) : 60;
+    return seconds * 1000;
+  }
+
+  getAutoAnswerState(jid: string): AiAutoAnswerChatState {
+    const existing = this.autoAnswerStates.get(jid);
+    if (existing) return existing;
+    return {
+      jid,
+      status: 'idle',
+      triggerAt: null,
+      pausedUntil: null,
+      delaySeconds: Math.max(1, Math.round(this.getAutoAnswerDelayMs() / 1000)),
+    };
+  }
+
+  private setAutoAnswerState(state: AiAutoAnswerChatState) {
+    if (state.status === 'idle') {
+      this.autoAnswerStates.delete(state.jid);
+    } else {
+      this.autoAnswerStates.set(state.jid, state);
+    }
+    this.emit('ai:auto_answer_state', state);
+  }
+
+  cancelAutoAnswer(jid: string) {
+    const existingTimer = this.autoAnswerTimers.get(jid);
+    const hadState = Boolean(existingTimer) || this.autoAnswerStates.has(jid);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.autoAnswerTimers.delete(jid);
+    }
+    if (hadState) {
+      this.setAutoAnswerState({
+        jid,
+        status: 'idle',
+        triggerAt: null,
+        pausedUntil: null,
+        delaySeconds: Math.max(1, Math.round(this.getAutoAnswerDelayMs() / 1000)),
+      });
+    }
+  }
+
+  scheduleAutoAnswer(jid: string, reason: 'incoming' | 'supervisor_pause' = 'incoming') {
+    const settings = this.repo.getSettings();
+    const conv = this.repo.getConversation(jid);
+    if (
+      settings.ai_enabled !== 'true' ||
+      settings.ai_auto_answer_enabled !== 'true' ||
+      !conv ||
+      conv.is_unanswered !== 1 ||
+      conv.ai_mode === 'manual'
+    ) {
+      this.cancelAutoAnswer(jid);
+      return;
+    }
+
+    const existingTimer = this.autoAnswerTimers.get(jid);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.autoAnswerTimers.delete(jid);
+    }
+
+    const delayMs = this.getAutoAnswerDelayMs(settings);
+    const delaySeconds = Math.max(1, Math.round(delayMs / 1000));
+    const triggerAt = Date.now() + delayMs;
+    this.setAutoAnswerState({
+      jid,
+      status: reason === 'supervisor_pause' ? 'paused_by_supervisor' : 'scheduled',
+      triggerAt,
+      pausedUntil: reason === 'supervisor_pause' ? triggerAt : null,
+      delaySeconds,
+    });
+
+    const timer = setTimeout(() => {
+      this.autoAnswerTimers.delete(jid);
+      this.processPendingTurn(jid, { fromAutoAnswerTimeout: true }).catch(() => {
+        this.cancelAutoAnswer(jid);
+      });
+    }, delayMs);
+    this.autoAnswerTimers.set(jid, timer);
+  }
+
+  registerSupervisorActivity(jid: string): AiAutoAnswerChatState {
+    this.supervisorActivityAt.set(jid, Date.now());
+    const settings = this.repo.getSettings();
+    const conv = this.repo.getConversation(jid);
+    if (
+      settings.ai_enabled === 'true' &&
+      settings.ai_auto_answer_enabled === 'true' &&
+      conv &&
+      conv.is_unanswered === 1 &&
+      conv.ai_mode !== 'manual'
+    ) {
+      this.scheduleAutoAnswer(jid, 'supervisor_pause');
+    }
+    return this.getAutoAnswerState(jid);
+  }
+
+  onGlobalAutoAnswerConfigChanged() {
+    const settings = this.repo.getSettings();
+    if (settings.ai_enabled !== 'true' || settings.ai_auto_answer_enabled !== 'true') {
+      const activeJids = new Set<string>([
+        ...this.autoAnswerTimers.keys(),
+        ...this.autoAnswerStates.keys(),
+      ]);
+      for (const jid of activeJids) {
+        this.cancelAutoAnswer(jid);
+      }
+    }
+  }
+
   private emit(event: string, payload: unknown) {
     if (this.io) {
       this.io.emit(event, payload);
     }
+  }
+
+  private resolveReplyQuote(jid: string, replyToMessageId?: string | null): {
+    dbFields: {
+      quoted_message_id: string | null;
+      quoted_wa_message_id: string | null;
+      quoted_sender: MessageSender | null;
+      quoted_content: string | null;
+    };
+    waQuoted?: WhatsAppQuotedRef;
+  } {
+    const cleanId = replyToMessageId?.trim();
+    if (!cleanId) {
+      return {
+        dbFields: {
+          quoted_message_id: null,
+          quoted_wa_message_id: null,
+          quoted_sender: null,
+          quoted_content: null,
+        },
+      };
+    }
+    const target = this.repo.getMessageById(cleanId);
+    if (!target || target.conversation_jid !== jid || target.deleted_at) {
+      return {
+        dbFields: {
+          quoted_message_id: null,
+          quoted_wa_message_id: null,
+          quoted_sender: null,
+          quoted_content: null,
+        },
+      };
+    }
+    const snippet = target.content.trim().slice(0, 240);
+    return {
+      dbFields: {
+        quoted_message_id: target.id,
+        quoted_wa_message_id: target.wa_message_id ?? null,
+        quoted_sender: target.sender,
+        quoted_content: snippet,
+      },
+      waQuoted: target.wa_message_id
+        ? {
+            waMessageId: target.wa_message_id,
+            fromMe: target.sender !== 'customer',
+            content: snippet,
+          }
+        : undefined,
+    };
+  }
+
+  private resolveInboundQuote(
+    jid: string,
+    quotedWaMessageId?: string | null,
+    quotedSender?: MessageSender | null,
+    quotedContent?: string | null,
+  ) {
+    if (!quotedWaMessageId && !quotedContent) {
+      return {
+        quoted_message_id: null,
+        quoted_wa_message_id: null,
+        quoted_sender: null,
+        quoted_content: null,
+      };
+    }
+    const localTarget = quotedWaMessageId
+      ? this.repo.findMessageByWaId(quotedWaMessageId, jid)
+      : null;
+    return {
+      quoted_message_id: localTarget?.id ?? null,
+      quoted_wa_message_id: quotedWaMessageId ?? localTarget?.wa_message_id ?? null,
+      quoted_sender: localTarget?.sender ?? quotedSender ?? null,
+      quoted_content: (quotedContent || localTarget?.content || '').trim().slice(0, 240) || null,
+    };
   }
 
   async handleIncomingMessage(input: {
@@ -68,6 +292,9 @@ export class OrchestratorService {
     mediaName?: string | null;
     mediaMime?: string | null;
     mediaLocalPath?: string | null;
+    quotedWaMessageId?: string | null;
+    quotedSender?: MessageSender | null;
+    quotedContent?: string | null;
     isSimulated?: boolean;
     immediate?: boolean;
   }): Promise<{ conversation: Conversation; message: ChatMessage }> {
@@ -84,6 +311,13 @@ export class OrchestratorService {
       defaultAiMode: settings.default_ai_mode || 'hybrid',
     });
 
+    const quoteFields = this.resolveInboundQuote(
+      input.jid,
+      input.quotedWaMessageId,
+      input.quotedSender,
+      input.quotedContent,
+    );
+
     const message = this.repo.insertMessage({
       wa_message_id: input.waMessageId ?? null,
       conversation_jid: input.jid,
@@ -93,6 +327,7 @@ export class OrchestratorService {
       media_name: input.mediaName ?? null,
       media_mime: input.mediaMime ?? null,
       media_local_path: input.mediaLocalPath ?? null,
+      ...quoteFields,
       created_at: now,
     });
 
@@ -100,9 +335,16 @@ export class OrchestratorService {
     this.emit('chat:updated', { conversation: this.repo.getConversation(input.jid) });
 
     if (input.immediate) {
-      await this.processPendingTurn(input.jid);
+      await this.processPendingTurn(input.jid, {
+        fromAutoAnswerTimeout: settings.ai_auto_answer_enabled === 'true',
+      });
     } else {
       this.scheduleDebounce(input.jid, Number(settings.debounce_ms) || 2500);
+      if (settings.ai_enabled === 'true' && settings.ai_auto_answer_enabled === 'true') {
+        const lastSupActivity = this.supervisorActivityAt.get(input.jid) || 0;
+        const reason = Date.now() - lastSupActivity < 5000 ? 'supervisor_pause' : 'incoming';
+        this.scheduleAutoAnswer(input.jid, reason);
+      }
     }
 
     return {
@@ -124,113 +366,171 @@ export class OrchestratorService {
     this.debounceTimers.set(jid, timer);
   }
 
-  async processPendingTurn(jid: string): Promise<void> {
+  async processPendingTurn(
+    jid: string,
+    options?: { fromAutoAnswerTimeout?: boolean },
+  ): Promise<void> {
+    const startedAt = Date.now();
+    const isAutoAnswerTimeout = Boolean(options?.fromAutoAnswerTimeout);
     const settings = this.repo.getSettings();
     const conv = this.repo.getConversation(jid);
-    if (!conv) return;
+    if (!conv) {
+      if (isAutoAnswerTimeout) this.cancelAutoAnswer(jid);
+      return;
+    }
 
     if (settings.ai_enabled !== 'true' || conv.ai_mode === 'manual') {
+      if (isAutoAnswerTimeout) this.cancelAutoAnswer(jid);
       return;
     }
 
-    const history = this.repo.listMessages(jid, 20);
-    const lastCustomerMsgs = [];
-    for (let i = history.length - 1; i >= 0; i--) {
-      if (history[i].sender === 'customer') {
-        lastCustomerMsgs.unshift(history[i].content);
-      } else {
-        break;
+    if (isAutoAnswerTimeout) {
+      if (settings.ai_auto_answer_enabled !== 'true' || conv.is_unanswered !== 1) {
+        this.cancelAutoAnswer(jid);
+        return;
       }
-    }
-    const queryText = lastCustomerMsgs.join('\n') || conv.last_message_text;
-
-    const persona =
-      (conv.persona_id ? this.repo.getPersona(conv.persona_id) : null) ||
-      this.repo.getDefaultPersona();
-
-    const [ragChunks, fewShotSamples] = await Promise.all([
-      this.rag.searchKnowledge(queryText, 5),
-      this.trainer.retrieveFewShotSamples(persona?.id, queryText, 3),
-    ]);
-
-    const availableTags = this.repo.listTags().map((t) => t.name);
-
-    const aiResult = await this.llm.generateSalesReplyAndClassify({
-      conversation: conv,
-      history,
-      ragChunks,
-      persona,
-      fewShotSamples,
-      availableTags,
-    });
-
-    // Update lead stage (unless locked by supervisor) & extracted profile
-    this.repo.updateLeadProfile(jid, {
-      lead_stage: conv.lead_stage_locked ? undefined : aiResult.leadStage,
-      lead_interest: aiResult.extractedInfo.interest || conv.lead_interest,
-      lead_budget: aiResult.extractedInfo.budget || conv.lead_budget,
-      lead_summary: aiResult.extractedInfo.summary || conv.lead_summary,
-    });
-    if (aiResult.suggestedTags.length > 0) {
-      const beforeTagIds = new Set(this.repo.getTagsForConversation(jid).map((t) => t.id));
-      const updatedTags = this.repo.attachSuggestedTagsByName(jid, aiResult.suggestedTags);
-      const addedTags = updatedTags.filter((t) => !beforeTagIds.has(t.id));
-      if (addedTags.length > 0 && this.wa.syncChatLabelChangesToWhatsApp) {
-        void this.wa
-          .syncChatLabelChangesToWhatsApp(jid, { addedTags, removedTags: [] })
-          .catch(() => {});
+      if (this.autoAnswerInFlight.has(jid)) {
+        return;
       }
+      this.autoAnswerInFlight.add(jid);
+      this.setAutoAnswerState({
+        jid,
+        status: 'generating',
+        triggerAt: null,
+        pausedUntil: null,
+        delaySeconds: Math.max(1, Math.round(this.getAutoAnswerDelayMs(settings) / 1000)),
+      });
     }
 
-    if (conv.ai_mode === 'auto' && !aiResult.needsHumanEscalation && aiResult.reply.trim()) {
-      const waMsgId = await this.wa.sendMessage(jid, aiResult.reply, { simulateTyping: true });
-      const sentMessage = this.repo.insertMessage({
-        wa_message_id: waMsgId,
+    try {
+      const history = this.repo.listMessages(jid, 20);
+      const lastCustomerMsgs = [];
+      for (let i = history.length - 1; i >= 0; i--) {
+        if (history[i].sender === 'customer') {
+          lastCustomerMsgs.unshift(history[i].content);
+        } else {
+          break;
+        }
+      }
+      const queryText = lastCustomerMsgs.join('\n') || conv.last_message_text;
+
+      const persona =
+        (conv.persona_id ? this.repo.getPersona(conv.persona_id) : null) ||
+        this.repo.getDefaultPersona();
+
+      const [ragChunks, fewShotSamples] = await Promise.all([
+        this.rag.searchKnowledge(queryText, 5),
+        this.trainer.retrieveFewShotSamples(persona?.id, queryText, 3),
+      ]);
+
+      const availableTags = this.repo.listTags().map((t) => t.name);
+
+      const aiResult = await this.llm.generateSalesReplyAndClassify({
+        conversation: conv,
+        history,
+        ragChunks,
+        persona,
+        fewShotSamples,
+        availableTags,
+      });
+
+      // Update lead stage (unless locked by supervisor) & extracted profile
+      this.repo.updateLeadProfile(jid, {
+        lead_stage: conv.lead_stage_locked ? undefined : aiResult.leadStage,
+        lead_interest: aiResult.extractedInfo.interest || conv.lead_interest,
+        lead_budget: aiResult.extractedInfo.budget || conv.lead_budget,
+        lead_summary: aiResult.extractedInfo.summary || conv.lead_summary,
+      });
+      if (aiResult.suggestedTags.length > 0) {
+        const beforeTagIds = new Set(this.repo.getTagsForConversation(jid).map((t) => t.id));
+        const updatedTags = this.repo.attachSuggestedTagsByName(jid, aiResult.suggestedTags);
+        const addedTags = updatedTags.filter((t) => !beforeTagIds.has(t.id));
+        if (addedTags.length > 0 && this.wa.syncChatLabelChangesToWhatsApp) {
+          void this.wa
+            .syncChatLabelChangesToWhatsApp(jid, { addedTags, removedTags: [] })
+            .catch(() => {});
+        }
+      }
+
+      if (isAutoAnswerTimeout) {
+        // Double-check fresh state right before sending to prevent double-reply / race condition
+        const latestSettings = this.repo.getSettings();
+        const latestConv = this.repo.getConversation(jid);
+        const lastSupActivity = this.supervisorActivityAt.get(jid) || 0;
+        if (
+          latestSettings.ai_enabled !== 'true' ||
+          latestSettings.ai_auto_answer_enabled !== 'true' ||
+          !latestConv ||
+          latestConv.is_unanswered !== 1 ||
+          latestConv.ai_mode === 'manual'
+        ) {
+          this.cancelAutoAnswer(jid);
+          return;
+        }
+        if (lastSupActivity >= startedAt) {
+          // Supervisor interacted while AI was generating -> abort send & keep paused
+          this.scheduleAutoAnswer(jid, 'supervisor_pause');
+          return;
+        }
+
+        if (!aiResult.needsHumanEscalation && aiResult.reply.trim()) {
+          const waMsgId = await this.wa.sendMessage(jid, aiResult.reply, { simulateTyping: true });
+          const sentMessage = this.repo.insertMessage({
+            wa_message_id: waMsgId,
+            conversation_jid: jid,
+            sender: 'ai',
+            content: aiResult.reply,
+            rag_sources: ragChunks,
+            persona_name: persona?.name || '',
+          });
+          this.repo.discardPendingDraftsForConversation(jid);
+          this.cancelAutoAnswer(jid);
+          this.emit('message:new', { jid, message: sentMessage });
+          this.emit('chat:updated', { conversation: this.repo.getConversation(jid) });
+          return;
+        }
+
+        // Needs human escalation or empty reply -> clear auto-answer timer and escalate cleanly
+        this.cancelAutoAnswer(jid);
+      }
+
+      // If LLM failed completely (empty reply + 0 confidence), do NOT create a polluted pending draft
+      if (!aiResult.reply.trim() && aiResult.confidence === 0) {
+        this.repo.setNeedsSupervisor(
+          jid,
+          true,
+          aiResult.escalationReason || 'AI belum terhubung; silakan balas manual.',
+        );
+        this.emit('chat:updated', { conversation: this.repo.getConversation(jid) });
+        return;
+      }
+
+      // Global AI Answer OFF, waiting for timeout, OR AI requested human escalation -> save pending draft & flag supervisor
+      const draft = this.repo.createDraft({
         conversation_jid: jid,
-        sender: 'ai',
         content: aiResult.reply,
         rag_sources: ragChunks,
+        few_shot_count: fewShotSamples.length,
         persona_name: persona?.name || '',
+        confidence: aiResult.confidence,
+        escalation_reason:
+          aiResult.escalationReason ||
+          (settings.ai_auto_answer_enabled !== 'true'
+            ? 'AI Answer nonaktif: menunggu balasan supervisor.'
+            : conv.ai_mode === 'hybrid'
+              ? 'Mode Hybrid: menunggu review atau arahan supervisor.'
+              : 'AI meminta eskalasi ke supervisor.'),
       });
-      this.emit('message:new', { jid, message: sentMessage });
+
+      this.repo.setNeedsSupervisor(jid, true, draft.escalation_reason);
+
+      this.emit('draft:new', { jid, draft });
       this.emit('chat:updated', { conversation: this.repo.getConversation(jid) });
-      return;
+    } finally {
+      if (isAutoAnswerTimeout) {
+        this.autoAnswerInFlight.delete(jid);
+      }
     }
-
-    // If LLM failed completely (empty reply + 0 confidence), do NOT create a polluted pending draft
-    if (!aiResult.reply.trim() && aiResult.confidence === 0) {
-      this.repo.setNeedsSupervisor(
-        jid,
-        true,
-        aiResult.escalationReason || 'AI belum terhubung; silakan balas manual.',
-      );
-      this.emit('chat:updated', { conversation: this.repo.getConversation(jid) });
-      return;
-    }
-
-    // Hybrid mode OR Auto mode requiring human escalation -> save pending draft & flag supervisor
-    const draft = this.repo.createDraft({
-      conversation_jid: jid,
-      content: aiResult.reply,
-      rag_sources: ragChunks,
-      few_shot_count: fewShotSamples.length,
-      persona_name: persona?.name || '',
-      confidence: aiResult.confidence,
-      escalation_reason:
-        aiResult.escalationReason ||
-        (conv.ai_mode === 'hybrid'
-          ? 'Mode Hybrid: menunggu review atau arahan supervisor.'
-          : 'AI meminta eskalasi ke supervisor.'),
-    });
-
-    this.repo.setNeedsSupervisor(
-      jid,
-      true,
-      draft.escalation_reason,
-    );
-
-    this.emit('draft:new', { jid, draft });
-    this.emit('chat:updated', { conversation: this.repo.getConversation(jid) });
   }
 
   async generateDirectiveDraft(jid: string, supervisorDirective: string): Promise<DraftMessage> {
@@ -292,6 +592,7 @@ export class OrchestratorService {
       directiveUsed?: string;
       ragSources?: RagSourceRef[];
       draftId?: string;
+      replyToMessageId?: string;
     },
   ): Promise<{ message: ChatMessage; conversation: Conversation }> {
     const conv = this.repo.getConversation(jid);
@@ -299,7 +600,19 @@ export class OrchestratorService {
     const trimmed = content.trim();
     if (!trimmed) throw new Error('Isi pesan tidak boleh kosong.');
 
-    const waMsgId = await this.wa.sendMessage(jid, trimmed, { simulateTyping: false });
+    // Cancel pending AI auto-answer timer as supervisor is actively sending a reply
+    this.supervisorActivityAt.set(jid, Date.now());
+    this.cancelAutoAnswer(jid);
+
+    const { dbFields: quoteFields, waQuoted } = this.resolveReplyQuote(
+      jid,
+      options?.replyToMessageId,
+    );
+
+    const waMsgId = await this.wa.sendMessage(jid, trimmed, {
+      simulateTyping: false,
+      quoted: waQuoted,
+    });
     const persona =
       (conv.persona_id ? this.repo.getPersona(conv.persona_id) : null) ||
       this.repo.getDefaultPersona();
@@ -313,6 +626,7 @@ export class OrchestratorService {
       directive_used: options?.directiveUsed || '',
       rag_sources: options?.ragSources || [],
       persona_name: senderType === 'ai_assisted' ? persona?.name || '' : '',
+      ...quoteFields,
     });
 
     if (options?.draftId) {
@@ -350,6 +664,7 @@ export class OrchestratorService {
       caption?: string;
       mediaDriveId?: string | null;
       mediaLocalPath?: string | null;
+      replyToMessageId?: string;
     },
   ): Promise<{ message: ChatMessage; conversation: Conversation }> {
     const conv = this.repo.getConversation(jid);
@@ -358,6 +673,10 @@ export class OrchestratorService {
       throw new Error('Gateway WhatsApp tidak mendukung pengiriman media.');
     }
 
+    this.supervisorActivityAt.set(jid, Date.now());
+    this.cancelAutoAnswer(jid);
+
+    const { dbFields: quoteFields, waQuoted } = this.resolveReplyQuote(jid, input.replyToMessageId);
     const trimmedCaption = input.caption?.trim() || '';
     const waMsgId = await this.wa.sendMediaMessage(jid, {
       buffer: input.buffer,
@@ -366,6 +685,7 @@ export class OrchestratorService {
       fileName: input.fileName,
       mimeType: input.mimeType,
       caption: trimmedCaption || undefined,
+      quoted: waQuoted,
     });
 
     const labelMap: Record<MediaType, string> = {
@@ -387,6 +707,7 @@ export class OrchestratorService {
       media_mime: input.mimeType,
       media_drive_id: input.mediaDriveId ?? null,
       media_local_path: input.mediaLocalPath ?? null,
+      ...quoteFields,
     });
 
     const settings = this.repo.getSettings();
@@ -403,7 +724,7 @@ export class OrchestratorService {
 
   async sendDriveMediaMessage(
     jid: string,
-    input: { fileId: string; caption?: string },
+    input: { fileId: string; caption?: string; replyToMessageId?: string },
   ): Promise<{ message: ChatMessage; conversation: Conversation }> {
     const conv = this.repo.getConversation(jid);
     if (!conv) throw new Error('Percakapan tidak ditemukan.');
@@ -450,19 +771,27 @@ export class OrchestratorService {
     }
 
     const mediaType: MediaType = classifyMediaType(mimeType, fileName);
+    let savedPreviewPath: string | null = null;
+    if (this.localFiles) {
+      savedPreviewPath = await this.localFiles.saveChatMediaCopyAsync(fileName, buffer);
+    }
     return this.deliverSupervisorMedia(jid, {
-      buffer,
+      buffer: savedPreviewPath ? undefined : buffer,
+      filePath: savedPreviewPath || undefined,
+      size: buffer.byteLength,
       fileName,
       mimeType,
       mediaType,
       caption: input.caption,
       mediaDriveId: meta.id,
+      mediaLocalPath: savedPreviewPath,
+      replyToMessageId: input.replyToMessageId,
     });
   }
 
   async sendLocalMediaMessage(
     jid: string,
-    input: { filePath: string; caption?: string },
+    input: { filePath: string; caption?: string; replyToMessageId?: string },
   ): Promise<{ message: ChatMessage; conversation: Conversation }> {
     const conv = this.repo.getConversation(jid);
     if (!conv) throw new Error('Percakapan tidak ditemukan.');
@@ -477,17 +806,27 @@ export class OrchestratorService {
       mediaType: file.mediaType,
       caption: input.caption,
       mediaLocalPath: file.resolvedPath,
+      replyToMessageId: input.replyToMessageId,
     });
   }
 
   async sendUploadedMediaMessage(
     jid: string,
-    input: { buffer: Buffer; fileName: string; mimeType?: string; caption?: string },
+    input: {
+      buffer?: Buffer;
+      filePath?: string;
+      size?: number;
+      fileName: string;
+      mimeType?: string;
+      caption?: string;
+      replyToMessageId?: string;
+    },
   ): Promise<{ message: ChatMessage; conversation: Conversation }> {
     const conv = this.repo.getConversation(jid);
     if (!conv) throw new Error('Percakapan tidak ditemukan.');
     const maxBytes = 50 * 1024 * 1024;
-    if (input.buffer.byteLength > maxBytes) {
+    const byteSize = input.size ?? input.buffer?.byteLength ?? 0;
+    if (byteSize > maxBytes) {
       throw new Error('Ukuran file melebihi batas 50 MB untuk dikirim via WhatsApp.');
     }
 
@@ -496,20 +835,21 @@ export class OrchestratorService {
     const mimeType =
       !rawMime || rawMime === 'application/octet-stream' ? detectedMime : rawMime;
     const mediaType: MediaType = classifyMediaType(mimeType, input.fileName);
-    let savedPreviewPath: string | null = null;
-    if (this.localFiles) {
+    let savedPreviewPath: string | null = input.filePath || null;
+    if (!savedPreviewPath && input.buffer && this.localFiles) {
       savedPreviewPath = await this.localFiles.saveChatMediaCopyAsync(input.fileName, input.buffer);
     }
 
     return this.deliverSupervisorMedia(jid, {
-      buffer: input.buffer,
+      buffer: savedPreviewPath ? undefined : input.buffer,
       filePath: savedPreviewPath || undefined,
-      size: input.buffer.byteLength,
+      size: byteSize,
       fileName: input.fileName,
       mimeType,
       mediaType,
       caption: input.caption,
       mediaLocalPath: savedPreviewPath,
+      replyToMessageId: input.replyToMessageId,
     });
   }
 
@@ -522,6 +862,9 @@ export class OrchestratorService {
       mediaName?: string | null;
       mediaMime?: string | null;
       mediaLocalPath?: string | null;
+      quotedWaMessageId?: string | null;
+      quotedSender?: MessageSender | null;
+      quotedContent?: string | null;
     },
   ) {
     if (waMessageId && this.repo.hasMessageWithWaId(waMessageId)) {
@@ -544,14 +887,25 @@ export class OrchestratorService {
     });
     const targetJid = conv.jid;
 
-    // Cancel pending AI debounce and discard stale pending drafts since human replied via WA Web / phone
+    // Cancel pending AI debounce/auto-answer and discard stale pending drafts since human replied via WA Web / phone
     const pendingTimer = this.debounceTimers.get(targetJid) || this.debounceTimers.get(jid);
     if (pendingTimer) {
       clearTimeout(pendingTimer);
       this.debounceTimers.delete(targetJid);
       this.debounceTimers.delete(jid);
     }
+    this.cancelAutoAnswer(targetJid);
+    if (targetJid !== jid) {
+      this.cancelAutoAnswer(jid);
+    }
     this.repo.discardPendingDraftsForConversation(targetJid);
+
+    const quoteFields = this.resolveInboundQuote(
+      targetJid,
+      media?.quotedWaMessageId,
+      media?.quotedSender,
+      media?.quotedContent,
+    );
 
     const message = this.repo.insertMessage({
       wa_message_id: waMessageId,
@@ -562,6 +916,7 @@ export class OrchestratorService {
       media_name: media?.mediaName ?? null,
       media_mime: media?.mediaMime ?? null,
       media_local_path: media?.mediaLocalPath ?? null,
+      ...quoteFields,
     });
     if (settings.auto_pause_on_human_reply === 'true' && conv.ai_mode === 'auto') {
       this.repo.updateConversationMode(targetJid, { ai_mode: 'hybrid' });
@@ -710,6 +1065,9 @@ export class OrchestratorService {
 
   updateMode(jid: string, patch: { ai_mode?: AiMode; persistent_directive?: string; persona_id?: string | null }) {
     const updated = this.repo.updateConversationMode(jid, patch);
+    if (updated?.ai_mode === 'manual') {
+      this.cancelAutoAnswer(jid);
+    }
     if (updated) this.emit('chat:updated', { conversation: updated });
     return updated;
   }
@@ -719,5 +1077,10 @@ export class OrchestratorService {
       clearTimeout(timer);
     }
     this.debounceTimers.clear();
+    for (const timer of this.autoAnswerTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.autoAnswerTimers.clear();
+    this.autoAnswerStates.clear();
   }
 }

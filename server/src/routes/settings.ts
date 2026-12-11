@@ -3,7 +3,11 @@ import { z } from 'zod';
 import type { AppRepository } from '../db/repositories.js';
 import type { LlmServiceInterface } from '../services/llm.js';
 
-export function createSettingsRouter(repo: AppRepository, llm: LlmServiceInterface) {
+export function createSettingsRouter(
+  repo: AppRepository,
+  llm: LlmServiceInterface,
+  options?: { onSettingsChanged?: () => void },
+) {
   const router = Router();
 
   router.get('/', (_req, res) => {
@@ -24,6 +28,8 @@ export function createSettingsRouter(repo: AppRepository, llm: LlmServiceInterfa
     claude_model: z.string().optional(),
     claude_base_url: z.string().optional(),
     ai_enabled: z.enum(['true', 'false']).optional(),
+    ai_auto_answer_enabled: z.enum(['true', 'false']).optional(),
+    ai_auto_answer_delay_seconds: z.string().optional(),
     default_ai_mode: z.enum(['auto', 'hybrid', 'manual']).optional(),
     debounce_ms: z.string().optional(),
     auto_pause_on_human_reply: z.enum(['true', 'false']).optional(),
@@ -45,7 +51,18 @@ export function createSettingsRouter(repo: AppRepository, llm: LlmServiceInterfa
     }
 
     const patch: Record<string, string | undefined> = { ...parsed.data };
+    if (patch.ai_auto_answer_delay_seconds !== undefined) {
+      const parsedDelay = Number(patch.ai_auto_answer_delay_seconds);
+      if (Number.isFinite(parsedDelay)) {
+        patch.ai_auto_answer_delay_seconds = String(
+          Math.min(3600, Math.max(10, Math.round(parsedDelay))),
+        );
+      } else {
+        delete patch.ai_auto_answer_delay_seconds;
+      }
+    }
     repo.updateSettings(patch);
+    options?.onSettingsChanged?.();
     res.json({ settings: repo.getMaskedSettings() });
   });
 

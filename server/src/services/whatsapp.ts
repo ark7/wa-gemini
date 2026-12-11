@@ -9,6 +9,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   isWABusinessPlatform,
+  makeCacheableSignalKeyStore,
   useMultiFileAuthState,
   type WASocket,
 } from '@whiskeysockets/baileys';
@@ -23,8 +24,66 @@ import {
   tryNormalizeWhatsAppPhone,
   type AppRepository,
 } from '../db/repositories.js';
-import type { AiMode, HistorySyncStatus, MediaType, Tag } from '../types.js';
+import type { AiMode, HistorySyncStatus, MediaType, MessageSender, Tag } from '../types.js';
 import type { WhatsAppGatewayInterface } from './orchestrator.js';
+
+export class SimpleTtlCache<T = unknown> {
+  private readonly store = new Map<string, { value: T; expiresAt: number }>();
+
+  constructor(
+    private readonly ttlMs: number,
+    private readonly maxEntries: number,
+  ) {}
+
+  get<V = T>(key: string): V | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry.value as unknown as V;
+  }
+
+  set<V = T>(key: string, value: V): void {
+    if (this.store.has(key)) {
+      this.store.delete(key);
+    }
+    while (this.store.size >= this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.store.delete(oldestKey);
+    }
+    this.store.set(key, {
+      value: value as unknown as T,
+      expiresAt: Date.now() + this.ttlMs,
+    });
+  }
+
+  del(key: string): void {
+    this.store.delete(key);
+  }
+
+  flushAll(): void {
+    this.store.clear();
+  }
+
+  get size(): number {
+    return this.store.size;
+  }
+}
+
+export interface QuotedMessageRef {
+  waMessageId: string;
+  fromMe: boolean;
+  content: string;
+}
+
+export interface ExtractedQuotedInfo {
+  waMessageId: string | null;
+  content: string;
+  sender: MessageSender | null;
+}
 
 export const HISTORY_PAGE_CHATS = 25;
 export const HISTORY_RECENT_MESSAGES_PER_CHAT = 50;
@@ -86,6 +145,9 @@ interface NormalizedHistoryMessage {
   mediaType?: MediaType | null;
   mediaName?: string | null;
   mediaMime?: string | null;
+  quotedWaMessageId?: string | null;
+  quotedSender?: MessageSender | null;
+  quotedContent?: string | null;
   timestamp: number;
 }
 
@@ -297,17 +359,105 @@ export function extractBaileysProtocolAction(msg: {
   return null;
 }
 
-export function extractBaileysMessageSummary(msg: {
-  key?: { remoteJid?: string | null; id?: string | null; fromMe?: boolean | null };
-  pushName?: string | null;
-  messageTimestamp?: unknown;
-  message?: Record<string, any> | null;
-}): {
+function extractQuotedTextFromInner(quotedMsg: Record<string, any> | null | undefined): string {
+  let q = quotedMsg;
+  for (let depth = 0; depth < 5 && q; depth += 1) {
+    if (q.ephemeralMessage?.message) q = q.ephemeralMessage.message;
+    else if (q.viewOnceMessage?.message) q = q.viewOnceMessage.message;
+    else if (q.viewOnceMessageV2?.message) q = q.viewOnceMessageV2.message;
+    else if (q.documentWithCaptionMessage?.message) q = q.documentWithCaptionMessage.message;
+    else if (q.editedMessage?.message) q = q.editedMessage.message;
+    else break;
+  }
+  if (!q) return '';
+
+  const text =
+    q.conversation ||
+    q.extendedTextMessage?.text ||
+    q.buttonsResponseMessage?.selectedDisplayText ||
+    q.listResponseMessage?.title ||
+    '';
+  if (typeof text === 'string' && text.trim()) {
+    return text.trim().slice(0, 240);
+  }
+  if (q.imageMessage) {
+    const cap = String(q.imageMessage.caption || '').trim();
+    return cap ? `[Gambar] ${cap}`.slice(0, 240) : '[Gambar]';
+  }
+  if (q.videoMessage) {
+    const cap = String(q.videoMessage.caption || '').trim();
+    return cap ? `[Video] ${cap}`.slice(0, 240) : '[Video]';
+  }
+  if (q.documentMessage) {
+    const fileName = String(q.documentMessage.fileName || 'Dokumen').trim();
+    const cap = String(q.documentMessage.caption || '').trim();
+    return (cap ? `[Dokumen] ${fileName} — ${cap}` : `[Dokumen] ${fileName}`).slice(0, 240);
+  }
+  if (q.audioMessage) {
+    return q.audioMessage.ptt ? '[Pesan Suara]' : '[Audio]';
+  }
+  if (q.stickerMessage) {
+    return '[Stiker]';
+  }
+  return '';
+}
+
+function extractContextQuotedInfo(
+  inner: Record<string, any>,
+  ownAccountPhone?: string | null,
+): ExtractedQuotedInfo | null {
+  const ctx =
+    inner.extendedTextMessage?.contextInfo ||
+    inner.imageMessage?.contextInfo ||
+    inner.videoMessage?.contextInfo ||
+    inner.documentMessage?.contextInfo ||
+    inner.audioMessage?.contextInfo ||
+    inner.stickerMessage?.contextInfo ||
+    null;
+
+  if (!ctx || (!ctx.stanzaId && !ctx.quotedMessage)) {
+    return null;
+  }
+
+  const content = extractQuotedTextFromInner(ctx.quotedMessage);
+  const waMessageId = typeof ctx.stanzaId === 'string' && ctx.stanzaId.trim() ? ctx.stanzaId.trim() : null;
+  if (!waMessageId && !content) {
+    return null;
+  }
+
+  let sender: MessageSender | null = null;
+  const participant = typeof ctx.participant === 'string' ? ctx.participant.trim() : '';
+  if (participant && ownAccountPhone) {
+    const partPhone = participant.split(':')[0].split('@')[0];
+    if (partPhone === ownAccountPhone) {
+      sender = 'supervisor';
+    } else {
+      sender = 'customer';
+    }
+  }
+
+  return {
+    waMessageId,
+    content: content || '[Pesan sebelumnya]',
+    sender,
+  };
+}
+
+export function extractBaileysMessageSummary(
+  msg: {
+    key?: { remoteJid?: string | null; id?: string | null; fromMe?: boolean | null };
+    pushName?: string | null;
+    messageTimestamp?: unknown;
+    message?: Record<string, any> | null;
+  },
+  ownAccountPhone?: string | null,
+): {
   content: string;
   mediaType: MediaType | null;
   mediaName: string | null;
   mediaMime: string | null;
   timestamp: number;
+  quoted: ExtractedQuotedInfo | null;
 } | null {
   let inner = msg.message as Record<string, any> | null | undefined;
   if (!inner) return null;
@@ -333,6 +483,7 @@ export function extractBaileysMessageSummary(msg: {
   if (!inner) return null;
 
   const timestamp = toMillisTimestamp(msg.messageTimestamp) || Date.now();
+  const quoted = extractContextQuotedInfo(inner, ownAccountPhone);
 
   const plainText =
     inner.conversation ||
@@ -347,6 +498,7 @@ export function extractBaileysMessageSummary(msg: {
       mediaName: null,
       mediaMime: null,
       timestamp,
+      quoted,
     };
   }
 
@@ -358,6 +510,7 @@ export function extractBaileysMessageSummary(msg: {
       mediaName: null,
       mediaMime: inner.imageMessage.mimetype || 'image/jpeg',
       timestamp,
+      quoted,
     };
   }
 
@@ -369,6 +522,7 @@ export function extractBaileysMessageSummary(msg: {
       mediaName: null,
       mediaMime: inner.videoMessage.mimetype || 'video/mp4',
       timestamp,
+      quoted,
     };
   }
 
@@ -383,6 +537,7 @@ export function extractBaileysMessageSummary(msg: {
       mediaName: fileName,
       mediaMime: mime,
       timestamp,
+      quoted,
     };
   }
 
@@ -394,6 +549,7 @@ export function extractBaileysMessageSummary(msg: {
       mediaName: isPtt ? 'Voice Note.ogg' : 'Audio.ogg',
       mediaMime: inner.audioMessage.mimetype || 'audio/ogg',
       timestamp,
+      quoted,
     };
   }
 
@@ -404,6 +560,7 @@ export function extractBaileysMessageSummary(msg: {
       mediaName: null,
       mediaMime: inner.stickerMessage.mimetype || 'image/webp',
       timestamp,
+      quoted,
     };
   }
 
@@ -484,6 +641,15 @@ export function formatDisconnectError(
     };
   }
 
+  if (statusCode === DisconnectReason.connectionReplaced || statusCode === 440) {
+    return {
+      message:
+        'Sesi WhatsApp digantikan oleh perangkat/aplikasi WA-Gemini lain (kode 440). Pastikan tidak ada 2 aplikasi aktif bersamaan, lalu klik "Sambungkan Ulang".',
+      shouldStopReconnect: true,
+      shouldClearUnregisteredAuth: false,
+    };
+  }
+
   if (/ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ETIMEDOUT/i.test(msg)) {
     return {
       message: `Tidak dapat menjangkau server WhatsApp (web.whatsapp.com): ${msg}. Periksa koneksi internet, DNS, VPN, atau firewall/proxy.`,
@@ -526,6 +692,9 @@ export interface WhatsAppMessageHandlers {
     mediaName?: string | null;
     mediaMime?: string | null;
     mediaLocalPath?: string | null;
+    quotedWaMessageId?: string | null;
+    quotedSender?: MessageSender | null;
+    quotedContent?: string | null;
   }) => Promise<void> | void;
   onHumanEchoMessage: (
     jid: string,
@@ -536,19 +705,28 @@ export interface WhatsAppMessageHandlers {
       mediaName?: string | null;
       mediaMime?: string | null;
       mediaLocalPath?: string | null;
+      quotedWaMessageId?: string | null;
+      quotedSender?: MessageSender | null;
+      quotedContent?: string | null;
     },
   ) => void;
   onExternalMessageEdit?: (jid: string, targetWaMessageId: string, newText: string) => void;
   onExternalMessageRevoke?: (jid: string, targetWaMessageId: string) => void;
 }
 
+const MAX_SENT_SYSTEM_IDS = 500;
+
 export class WhatsAppService implements WhatsAppGatewayInterface {
   private sock: WASocket | null = null;
   private io: SocketServer | null = null;
   private handlers: WhatsAppMessageHandlers | null = null;
   private readonly sentBySystemIds = new Set<string>();
+  private readonly mediaCache = new SimpleTtlCache<Uint8Array>(20 * 60 * 1000, 60);
+  private readonly msgRetryCounterCache = new SimpleTtlCache<number>(10 * 60 * 1000, 500);
+  private credsSaveChain: Promise<void> = Promise.resolve();
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
+  private consecutive428Count = 0;
   private connectGeneration = 0;
 
   private historySyncQueue: HistorySyncChunk[] = [];
@@ -601,6 +779,33 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
     return fs.existsSync(path.join(this.authDir, 'creds.json'));
   }
 
+  private trackSentSystemId(waId: string | null | undefined) {
+    if (!waId) return;
+    this.sentBySystemIds.add(waId);
+    while (this.sentBySystemIds.size > MAX_SENT_SYSTEM_IDS) {
+      const oldest = this.sentBySystemIds.values().next().value;
+      if (oldest === undefined) break;
+      this.sentBySystemIds.delete(oldest);
+    }
+  }
+
+  private teardownSocket(sock: WASocket | null) {
+    if (!sock) return;
+    try {
+      const evAny = sock.ev as unknown as { removeAllListeners?: (ev?: string) => void };
+      if (typeof evAny.removeAllListeners === 'function') {
+        evAny.removeAllListeners();
+      }
+    } catch {
+      // ignore listener teardown errors
+    }
+    try {
+      sock.end(undefined);
+    } catch {
+      // ignore close error
+    }
+  }
+
   async connect(forceRestart = false): Promise<void> {
     if (this.sock && !forceRestart) {
       return;
@@ -616,11 +821,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
     if (this.sock) {
       const oldSock = this.sock;
       this.sock = null;
-      try {
-        oldSock.end(undefined);
-      } catch {
-        // ignore close error
-      }
+      this.teardownSocket(oldSock);
     }
 
     fs.mkdirSync(this.authDir, { recursive: true });
@@ -632,15 +833,31 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
       return;
     }
 
+    const silentLogger = pino({ level: 'silent' });
     const sock = makeWASocket({
-      auth: state,
-      logger: pino({ level: 'silent' }),
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, silentLogger),
+      },
+      logger: silentLogger,
       // Keep Linux/Chrome identity when syncFullHistory is enabled; Windows/Mac OS switches
       // Baileys webSubPlatform to WIN32/DARWIN, which WhatsApp terminates with code 428.
       browser: Browsers.ubuntu('Chrome'),
       printQRInTerminal: false,
       connectTimeoutMs: 25_000,
+      defaultQueryTimeoutMs: 60_000,
+      keepAliveIntervalMs: 20_000,
       qrTimeout: 45_000,
+      markOnlineOnConnect: false,
+      mediaCache: this.mediaCache as any,
+      msgRetryCounterCache: this.msgRetryCounterCache as any,
+      getMessage: async (key) => {
+        const waId = key?.id?.trim();
+        if (!waId) return undefined;
+        const stored = this.repo.findMessageByWaId(waId, key.remoteJid || undefined);
+        if (!stored || stored.deleted_at) return undefined;
+        return { conversation: stored.content };
+      },
       syncFullHistory: true,
       shouldSyncHistoryMessage: () => true,
       ...(version ? { version } : {}),
@@ -648,9 +865,13 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
 
     this.sock = sock;
 
-    sock.ev.on('creds.update', async () => {
+    sock.ev.on('creds.update', () => {
       if (this.sock !== sock) return;
-      await saveCreds();
+      this.credsSaveChain = this.credsSaveChain
+        .then(() => saveCreds())
+        .catch(() => {
+          // keep creds save chain alive even on transient fs hiccups
+        });
     });
 
     sock.ev.on('contacts.upsert', (contacts) => {
@@ -757,6 +978,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
 
       if (connection === 'open') {
         this.reconnectAttempts = 0;
+        this.consecutive428Count = 0;
         const rawId = sock.user?.id || '';
         const phone = rawId.split(':')[0].split('@')[0];
         const name = sock.user?.name || phone;
@@ -819,23 +1041,40 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
           fs.rmSync(this.authDir, { recursive: true, force: true });
         }
 
+        if (statusCode === 428 || statusCode === 405) {
+          this.consecutive428Count += 1;
+          if (this.consecutive428Count >= 3) {
+            clearWaVersionCache();
+            this.consecutive428Count = 0;
+          }
+        } else {
+          this.consecutive428Count = 0;
+        }
+
+        if (diag.shouldStopReconnect) {
+          this.reconnectAttempts = 0;
+          this.updateState({
+            status: 'disconnected',
+            qrDataUrl: null,
+            lastError: diag.message,
+          });
+          return;
+        }
+
+        // Keep status in 'connecting' during automatic reconnect so UI doesn't flash false hard disconnect
         this.updateState({
-          status: 'disconnected',
+          status: 'connecting',
           qrDataUrl: null,
           lastError: diag.message,
         });
 
-        if (diag.shouldStopReconnect) {
-          this.reconnectAttempts = 0;
-          return;
-        }
-
-        const delay = Math.min(30000, 2000 * Math.pow(2, this.reconnectAttempts));
+        const baseDelay = Math.min(30_000, 2000 * Math.pow(2, this.reconnectAttempts));
+        const jitteredDelay = Math.round(baseDelay * (0.75 + Math.random() * 0.5));
         this.reconnectAttempts += 1;
         this.reconnectTimer = setTimeout(() => {
           if (gen !== this.connectGeneration) return;
           this.connect().catch(() => {});
-        }, delay);
+        }, jitteredDelay);
       }
     });
 
@@ -869,7 +1108,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
           return;
         }
 
-        const summary = extractBaileysMessageSummary(msg);
+        const summary = extractBaileysMessageSummary(msg, this.state.account?.phone);
         if (!summary || !summary.content.trim()) return;
 
         // Check self-sent & duplicate BEFORE downloading media (prevents double-downloading sent videos!)
@@ -896,6 +1135,9 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
             mediaName: summary.mediaName,
             mediaMime: summary.mediaMime,
             mediaLocalPath,
+            quotedWaMessageId: summary.quoted?.waMessageId ?? null,
+            quotedSender: summary.quoted?.sender ?? null,
+            quotedContent: summary.quoted?.content ?? null,
           });
           return;
         }
@@ -919,6 +1161,9 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
           mediaName: summary.mediaName,
           mediaMime: summary.mediaMime,
           mediaLocalPath,
+          quotedWaMessageId: summary.quoted?.waMessageId ?? null,
+          quotedSender: summary.quoted?.sender ?? null,
+          quotedContent: summary.quoted?.content ?? null,
         });
       };
 
@@ -1016,11 +1261,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
     if (this.sock) {
       const oldSock = this.sock;
       this.sock = null;
-      try {
-        oldSock.end(undefined);
-      } catch {
-        // ignore close error
-      }
+      this.teardownSocket(oldSock);
     }
     this.reconnectAttempts = 0;
     fs.rmSync(this.authDir, { recursive: true, force: true });
@@ -1140,7 +1381,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
     for (const rawMsg of payload.messages || []) {
       const jid = rawMsg.key?.remoteJid?.trim();
       if (isIgnoredChatJid(jid, ignoreGroups) || !jid) continue;
-      const summary = extractBaileysMessageSummary(rawMsg);
+      const summary = extractBaileysMessageSummary(rawMsg, this.state.account?.phone);
       if (!summary) continue;
 
       const { phone, preferredName } = resolveJidInfo(jid, rawMsg.pushName);
@@ -1156,6 +1397,9 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
         mediaType: summary.mediaType,
         mediaName: summary.mediaName,
         mediaMime: summary.mediaMime,
+        quotedWaMessageId: summary.quoted?.waMessageId ?? null,
+        quotedSender: summary.quoted?.sender ?? null,
+        quotedContent: summary.quoted?.content ?? null,
         timestamp: summary.timestamp,
       });
 
@@ -1683,7 +1927,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
   async sendMessage(
     jid: string,
     text: string,
-    options?: { simulateTyping?: boolean },
+    options?: { simulateTyping?: boolean; quoted?: QuotedMessageRef },
   ): Promise<string | null> {
     if (jid.endsWith('@sim.local')) {
       return `sim-${Date.now()}`;
@@ -1703,11 +1947,24 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
       }
     }
 
-    const sent = await this.sock.sendMessage(jid, { text });
+    const sendOpts = options?.quoted?.waMessageId
+      ? {
+          quoted: {
+            key: {
+              remoteJid: jid,
+              fromMe: options.quoted.fromMe,
+              id: options.quoted.waMessageId,
+            },
+            message: {
+              conversation: options.quoted.content,
+            },
+          },
+        }
+      : undefined;
+
+    const sent = await this.sock.sendMessage(jid, { text }, sendOpts as any);
     const waId = sent?.key?.id || null;
-    if (waId) {
-      this.sentBySystemIds.add(waId);
-    }
+    this.trackSentSystemId(waId);
     return waId;
   }
 
@@ -1720,6 +1977,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
       fileName: string;
       mimeType: string;
       caption?: string;
+      quoted?: QuotedMessageRef;
     },
   ): Promise<string | null> {
     if (jid.endsWith('@sim.local')) {
@@ -1731,11 +1989,23 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
     }
 
     const payload = buildWhatsAppMediaPayload(input);
-    const sent = await this.sock.sendMessage(jid, payload as any);
+    const sendOpts = input.quoted?.waMessageId
+      ? {
+          quoted: {
+            key: {
+              remoteJid: jid,
+              fromMe: input.quoted.fromMe,
+              id: input.quoted.waMessageId,
+            },
+            message: {
+              conversation: input.quoted.content,
+            },
+          },
+        }
+      : undefined;
+    const sent = await this.sock.sendMessage(jid, payload as any, sendOpts as any);
     const waId = sent?.key?.id || null;
-    if (waId) {
-      this.sentBySystemIds.add(waId);
-    }
+    this.trackSentSystemId(waId);
     return waId;
   }
 
@@ -1755,9 +2025,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
       },
     });
     const protocolId = sent?.key?.id || null;
-    if (protocolId) {
-      this.sentBySystemIds.add(protocolId);
-    }
+    this.trackSentSystemId(protocolId);
     return protocolId;
   }
 
@@ -1776,9 +2044,7 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
       },
     });
     const protocolId = sent?.key?.id || null;
-    if (protocolId) {
-      this.sentBySystemIds.add(protocolId);
-    }
+    this.trackSentSystemId(protocolId);
     return protocolId;
   }
 
@@ -2364,12 +2630,9 @@ export class WhatsAppService implements WhatsAppGatewayInterface {
       this.reconnectTimer = null;
     }
     if (this.sock) {
-      try {
-        this.sock.end(undefined);
-      } catch {
-        // ignore
-      }
+      const oldSock = this.sock;
       this.sock = null;
+      this.teardownSocket(oldSock);
     }
   }
 }

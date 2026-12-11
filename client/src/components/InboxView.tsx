@@ -23,8 +23,11 @@ import {
   MessageSquare,
   Music,
   Paperclip,
+  PauseCircle,
   Pencil,
+  Play,
   RefreshCw,
+  Reply,
   Search,
   Sparkles,
   Tag as TagIcon,
@@ -35,6 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { getSocket } from '../lib/socket';
 import { detectViewerTab, extractDroppedFiles, readDragPayload } from '../lib/dnd';
 import {
   formatConversationDisplayName,
@@ -42,6 +46,7 @@ import {
   hasReadableDisplayName,
 } from '../lib/phone';
 import type {
+  AiAutoAnswerChatState,
   AiMode,
   ChatMessage,
   Conversation,
@@ -50,6 +55,7 @@ import type {
   ConversationTab,
   DraftMessage,
   LeadStage,
+  MaskedSettings,
   MessagePagination,
   Persona,
   RagSourceRef,
@@ -80,8 +86,26 @@ interface InboxViewProps {
   refreshSignal: number;
   detailRefreshSignal?: number;
   waStatus?: WhatsAppStatus;
+  settings?: MaskedSettings | null;
+  onSettingsUpdated?: (next: MaskedSettings) => void;
   onSamplesChanged: () => void;
   onOpenSetup?: () => void;
+}
+
+const AI_ANSWER_DELAY_PRESETS = [
+  { seconds: 30, label: '30 dtk' },
+  { seconds: 60, label: '1 mnt' },
+  { seconds: 120, label: '2 mnt' },
+  { seconds: 180, label: '3 mnt' },
+  { seconds: 300, label: '5 mnt' },
+];
+
+function formatCountdownSeconds(totalSeconds: number): string {
+  const sec = Math.max(0, Math.ceil(totalSeconds));
+  if (sec < 60) return `${sec} dtk`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s > 0 ? `${m}m ${s}d` : `${m} mnt`;
 }
 
 function formatRelativeMessageTime(ts?: number | null): string {
@@ -92,6 +116,41 @@ function formatRelativeMessageTime(ts?: number | null): string {
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}j`;
   if (diff < 172_800_000) return 'Kemarin';
   return new Date(ts).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+}
+
+function getLocalDateKey(ts: number): string {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatChatDateDivider(ts: number): string {
+  const targetKey = getLocalDateKey(ts);
+  const now = new Date();
+  const todayKey = getLocalDateKey(now.getTime());
+  if (targetKey === todayKey) return 'Hari Ini';
+
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (targetKey === getLocalDateKey(yesterday.getTime())) return 'Kemarin';
+
+  return new Date(ts).toLocaleDateString('id-ID', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+function formatFullDateTimeTooltip(ts: number): string {
+  return new Date(ts).toLocaleString('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 const STAGE_BADGE: Record<LeadStage, string> = {
@@ -110,6 +169,8 @@ export function InboxView({
   refreshSignal,
   detailRefreshSignal,
   waStatus,
+  settings,
+  onSettingsUpdated,
   onSamplesChanged,
   onOpenSetup,
 }: InboxViewProps) {
@@ -176,6 +237,10 @@ export function InboxView({
     kind: 'image' | 'video';
   } | null>(null);
   const [brokenVideoIds, setBrokenVideoIds] = useState<Record<string, boolean>>({});
+  const [activeInlineVideoIds, setActiveInlineVideoIds] = useState<Record<string, boolean>>({});
+  const [replyTargetMsg, setReplyTargetMsg] = useState<ChatMessage | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const messageElRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editMsgText, setEditMsgText] = useState('');
   const [savingEditMsg, setSavingEditMsg] = useState(false);
@@ -208,6 +273,137 @@ export function InboxView({
   const [contactNotes, setContactNotes] = useState('');
   const [savingContact, setSavingContact] = useState(false);
   const [contactMsg, setContactMsg] = useState<string | null>(null);
+
+  // Global AI Answer controls & live per-chat countdown state
+  const aiMasterEnabled = settings?.ai_enabled === 'true';
+  const aiAutoAnswerEnabled = settings?.ai_auto_answer_enabled === 'true';
+  const aiAutoAnswerDelaySeconds = Math.max(
+    10,
+    Math.min(3600, Number(settings?.ai_auto_answer_delay_seconds) || 60),
+  );
+  const [customDelayInput, setCustomDelayInput] = useState(String(aiAutoAnswerDelaySeconds));
+  const [savingAiAnswer, setSavingAiAnswer] = useState(false);
+  const [aiAnswerError, setAiAnswerError] = useState<string | null>(null);
+  const [autoAnswerMap, setAutoAnswerMap] = useState<Record<string, AiAutoAnswerChatState>>({});
+  const [countdownNow, setCountdownNow] = useState(() => Date.now());
+  const lastSupActivityRef = useRef<{ jid: string; at: number } | null>(null);
+
+  useEffect(() => {
+    setCustomDelayInput(String(aiAutoAnswerDelaySeconds));
+  }, [aiAutoAnswerDelaySeconds]);
+
+  useEffect(() => {
+    const socket = getSocket();
+    const onAutoAnswerState = (state: AiAutoAnswerChatState) => {
+      if (!state?.jid) return;
+      setAutoAnswerMap((prev) => {
+        if (state.status === 'idle') {
+          if (!prev[state.jid]) return prev;
+          const next = { ...prev };
+          delete next[state.jid];
+          return next;
+        }
+        return { ...prev, [state.jid]: state };
+      });
+    };
+    socket.on('ai:auto_answer_state', onAutoAnswerState);
+    return () => {
+      socket.off('ai:auto_answer_state', onAutoAnswerState);
+    };
+  }, []);
+
+  const hasActiveCountdown = Object.values(autoAnswerMap).some(
+    (s) => s.status === 'scheduled' || s.status === 'paused_by_supervisor',
+  );
+
+  useEffect(() => {
+    if (!hasActiveCountdown) return;
+    setCountdownNow(Date.now());
+    const id = window.setInterval(() => setCountdownNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActiveCountdown]);
+
+  const handleToggleGlobalAiAnswer = async () => {
+    if (savingAiAnswer) return;
+    setSavingAiAnswer(true);
+    setAiAnswerError(null);
+    try {
+      const nextVal = aiAutoAnswerEnabled ? 'false' : 'true';
+      const res = await api.updateSettings({ ai_auto_answer_enabled: nextVal });
+      if (res.settings?.ai_auto_answer_enabled !== nextVal) {
+        setAiAnswerError(
+          'Server belum memuat versi terbaru untuk AI Answer. Silakan restart server WA-Gemini.',
+        );
+        return;
+      }
+      onSettingsUpdated?.(res.settings);
+      if (nextVal === 'false') {
+        setAutoAnswerMap({});
+      }
+    } catch (err) {
+      setAiAnswerError(err instanceof Error ? err.message : 'Gagal mengubah mode AI Answer');
+    } finally {
+      setSavingAiAnswer(false);
+    }
+  };
+
+  const handleUpdateAiAnswerDelay = async (seconds: number) => {
+    const clamped = Math.max(10, Math.min(3600, Math.round(seconds)));
+    if (savingAiAnswer || clamped === aiAutoAnswerDelaySeconds) {
+      setCustomDelayInput(String(clamped));
+      return;
+    }
+    setSavingAiAnswer(true);
+    setAiAnswerError(null);
+    try {
+      const res = await api.updateSettings({ ai_auto_answer_delay_seconds: String(clamped) });
+      if (res.settings?.ai_auto_answer_delay_seconds !== String(clamped)) {
+        setAiAnswerError(
+          'Server belum memuat versi terbaru untuk durasi AI Answer. Silakan restart server WA-Gemini.',
+        );
+        return;
+      }
+      onSettingsUpdated?.(res.settings);
+      setCustomDelayInput(String(clamped));
+    } catch (err) {
+      setAiAnswerError(err instanceof Error ? err.message : 'Gagal menyimpan durasi AI Answer');
+    } finally {
+      setSavingAiAnswer(false);
+    }
+  };
+
+  const notifySupervisorActivity = (jidOverride?: string) => {
+    const targetJid = jidOverride || activeConv?.jid;
+    if (!targetJid || !aiAutoAnswerEnabled || !aiMasterEnabled) return;
+    if (activeConv && activeConv.jid === targetJid && activeConv.is_unanswered !== 1) return;
+    const now = Date.now();
+    const curState = autoAnswerMap[targetJid];
+    const last = lastSupActivityRef.current;
+    // Fire immediately when flipping scheduled -> paused_by_supervisor, otherwise throttle to 3s
+    if (
+      curState?.status !== 'scheduled' &&
+      last &&
+      last.jid === targetJid &&
+      now - last.at < 3000
+    ) {
+      return;
+    }
+    lastSupActivityRef.current = { jid: targetJid, at: now };
+    api
+      .notifySupervisorActivity(targetJid)
+      .then((res) => {
+        if (res?.autoAnswerState) {
+          setAutoAnswerMap((prev) =>
+            res.autoAnswerState.status === 'idle'
+              ? prev
+              : { ...prev, [targetJid]: res.autoAnswerState },
+          );
+        }
+      })
+      .catch(() => {
+        // ignore transient activity heartbeat errors
+      });
+  };
 
   const loadList = async () => {
     const res = await api.listConversations({
@@ -255,6 +451,17 @@ export function InboxView({
       setMessages(res.messages);
       setMessagePagination(res.messagePagination || null);
       setPendingDraft(res.pendingDraft);
+      if (res.autoAnswerState) {
+        setAutoAnswerMap((prev) => {
+          if (res.autoAnswerState!.status === 'idle') {
+            if (!prev[jid]) return prev;
+            const next = { ...prev };
+            delete next[jid];
+            return next;
+          }
+          return { ...prev, [jid]: res.autoAnswerState! };
+        });
+      }
       setSavedContact(contactRes.contact);
       if (resetScroll || wasNearBottom) {
         if (resetScroll) loadedJidRef.current = jid;
@@ -483,10 +690,12 @@ export function InboxView({
 
   const handleSendPendingAttachments = async (items: PendingAttachmentItem[], caption: string) => {
     if (!activeConv || items.length === 0) return;
+    const replyId = replyTargetMsg?.id;
     try {
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         const itemCaption = i === 0 && caption ? caption : undefined;
+        const itemReplyId = i === 0 ? replyId : undefined;
         setUploadProgress({
           fileName: item.name,
           index: i + 1,
@@ -500,11 +709,13 @@ export function InboxView({
             ? await api.sendLocalMedia(activeConv.jid, {
                 filePath: item.path,
                 caption: itemCaption,
+                replyToMessageId: itemReplyId,
               })
             : item.kind === 'drive-file'
               ? await api.sendDriveMedia(activeConv.jid, {
                   fileId: item.fileId,
                   caption: itemCaption,
+                  replyToMessageId: itemReplyId,
                 })
               : await api.sendUploadMedia(
                   activeConv.jid,
@@ -519,6 +730,7 @@ export function InboxView({
                       stage,
                     });
                   },
+                  itemReplyId,
                 );
 
         // Immediately reflect sent media bubble in chat without waiting for a redundant full reload
@@ -526,6 +738,9 @@ export function InboxView({
         setMessages((prev) =>
           prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
         );
+        if (i === 0 && replyId) {
+          setReplyTargetMsg(null);
+        }
         requestAnimationFrame(() => {
           const el = messagesContainerRef.current;
           if (el) el.scrollTop = el.scrollHeight;
@@ -739,6 +954,27 @@ export function InboxView({
     }
   };
 
+  useEffect(() => {
+    setReplyTargetMsg(null);
+    setActiveInlineVideoIds({});
+  }, [selectedJid]);
+
+  const handleJumpToQuotedMessage = (targetId?: string | null, targetWaId?: string | null) => {
+    const found =
+      (targetId && messages.find((m) => m.id === targetId)) ||
+      (targetWaId && messages.find((m) => m.wa_message_id === targetWaId)) ||
+      null;
+    if (!found) return;
+    const el = messageElRefs.current[found.id];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedMsgId(found.id);
+      setTimeout(() => {
+        setHighlightedMsgId((curr) => (curr === found.id ? null : curr));
+      }, 1600);
+    }
+  };
+
   const handleSend = async (payload: {
     content: string;
     senderType: 'supervisor' | 'ai_assisted';
@@ -747,7 +983,11 @@ export function InboxView({
     ragSources?: RagSourceRef[];
   }) => {
     if (!activeConv) return;
-    await api.sendConversationMessage(activeConv.jid, payload);
+    await api.sendConversationMessage(activeConv.jid, {
+      ...payload,
+      replyToMessageId: replyTargetMsg?.id,
+    });
+    setReplyTargetMsg(null);
     await Promise.all([loadDetail(activeConv.jid), loadList()]);
   };
 
@@ -779,8 +1019,139 @@ export function InboxView({
     await loadList();
   };
 
+  const activeAutoAnswer = activeConv ? autoAnswerMap[activeConv.jid] : undefined;
+  const activeRemainingSec =
+    activeAutoAnswer?.triggerAt != null
+      ? Math.max(0, Math.ceil((activeAutoAnswer.triggerAt - countdownNow) / 1000))
+      : 0;
+
   return (
-    <div className="flex h-full overflow-hidden">
+    <div className="flex h-full flex-col overflow-hidden">
+      {/* Global AI Answer Control Bar */}
+      <div
+        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs transition ${
+          aiAutoAnswerEnabled
+            ? 'border-emerald-200 bg-emerald-50/80 text-emerald-950'
+            : 'border-slate-200 bg-slate-50 text-slate-700'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={aiAutoAnswerEnabled}
+            disabled={savingAiAnswer}
+            onClick={() => void handleToggleGlobalAiAnswer()}
+            className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1 font-semibold shadow-2xs transition hover:border-emerald-300 disabled:cursor-wait disabled:opacity-60"
+          >
+            {savingAiAnswer ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+            ) : (
+              <Bot
+                className={`h-3.5 w-3.5 ${
+                  aiAutoAnswerEnabled ? 'text-emerald-600' : 'text-slate-400'
+                }`}
+              />
+            )}
+            <span className="text-slate-800">AI Answer</span>
+            <span
+              className={`relative inline-flex h-4 w-7 items-center rounded-full transition ${
+                aiAutoAnswerEnabled ? 'bg-emerald-600' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 transform rounded-full bg-white transition ${
+                  aiAutoAnswerEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                aiAutoAnswerEnabled
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {aiAutoAnswerEnabled ? 'AKTIF' : 'NONAKTIF'}
+            </span>
+          </button>
+
+          {aiAutoAnswerEnabled ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-emerald-900">
+                Bantu jawab jika supervisor tidak merespon dalam:
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {AI_ANSWER_DELAY_PRESETS.map((preset) => (
+                  <button
+                    key={preset.seconds}
+                    type="button"
+                    disabled={savingAiAnswer}
+                    onClick={() => void handleUpdateAiAnswerDelay(preset.seconds)}
+                    className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold transition ${
+                      aiAutoAnswerDelaySeconds === preset.seconds
+                        ? 'bg-emerald-600 text-white shadow-2xs'
+                        : 'border border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-100'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <div className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-1.5 py-0.5">
+                  <input
+                    type="number"
+                    min={10}
+                    max={3600}
+                    value={customDelayInput}
+                    onChange={(e) => setCustomDelayInput(e.target.value)}
+                    onBlur={() => {
+                      const val = Number(customDelayInput);
+                      if (Number.isFinite(val)) void handleUpdateAiAnswerDelay(val);
+                      else setCustomDelayInput(String(aiAutoAnswerDelaySeconds));
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const val = Number(customDelayInput);
+                        if (Number.isFinite(val)) void handleUpdateAiAnswerDelay(val);
+                      }
+                    }}
+                    aria-label="Durasi tunggu AI Answer (detik)"
+                    className="w-12 text-center text-[11px] font-semibold text-slate-800 focus:outline-none"
+                  />
+                  <span className="text-[10px] text-slate-500">dtk</span>
+                </div>
+              </div>
+              {!aiMasterEnabled && (
+                <span className="rounded-lg border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                  Master AI (Sidebar) sedang OFF — aktifkan agar AI Answer berjalan
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="text-[11px] text-slate-600">
+              <strong>Mode Supervisor Penuh</strong> — semua balasan customer ditangani supervisor
+              (AI tetap tersedia manual lewat Mixing Directive).
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {aiAutoAnswerEnabled && (
+            <span className="hidden items-center gap-1 text-[11px] text-emerald-800 xl:inline-flex">
+              <PauseCircle className="h-3.5 w-3.5 shrink-0" />
+              Otomatis jeda saat supervisor mengetik/merespon
+            </span>
+          )}
+          {aiAnswerError && (
+            <span className="rounded bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+              {aiAnswerError}
+            </span>
+          )}
+          <GuideHelpButton tab="inbox" topicId="inbox-ai-answer" compact label="Cara Kerja" />
+        </div>
+      </div>
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* Left Queue Pane */}
       <div className="flex w-96 shrink-0 flex-col border-r border-slate-200 bg-white">
         <div className="space-y-2 border-b border-slate-200 p-3">
@@ -1050,6 +1421,22 @@ export function InboxView({
                 className="font-semibold text-rose-600 hover:underline"
               >
                 Reset Filter
+              </button>
+            </div>
+          )}
+
+          {waStatus?.status === 'connecting' && waStatus.lastError && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800">
+              <span className="inline-flex min-w-0 items-center gap-1.5 truncate" title={waStatus.lastError}>
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-600" />
+                <span className="truncate">Menyambungkan ulang WhatsApp otomatis...</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void api.connectWhatsapp().catch(() => {})}
+                className="shrink-0 rounded bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-700"
+              >
+                Hubungkan
               </button>
             </div>
           )}
@@ -1406,6 +1793,29 @@ export function InboxView({
                     )}
                   </button>
                 </div>
+                {aiAutoAnswerEnabled && activeAutoAnswer && activeAutoAnswer.status !== 'idle' && (
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    {activeAutoAnswer.status === 'scheduled' && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                        <Bot className="h-3 w-3 shrink-0" />
+                        AI akan membantu menjawab dalam {formatCountdownSeconds(activeRemainingSec)}
+                      </span>
+                    )}
+                    {activeAutoAnswer.status === 'paused_by_supervisor' && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
+                        <PauseCircle className="h-3 w-3 shrink-0" />
+                        AI dijeda sementara (Supervisor sedang merespon · aktif lagi dalam{' '}
+                        {formatCountdownSeconds(activeRemainingSec)})
+                      </span>
+                    )}
+                    {activeAutoAnswer.status === 'generating' && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                        AI sedang menyusun jawaban sesuai Knowledge Base...
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1486,7 +1896,10 @@ export function InboxView({
                   </span>
                 </div>
               )}
-              {messages.map((msg) => {
+              {messages.map((msg, msgIdx) => {
+                const prevMsg = msgIdx > 0 ? messages[msgIdx - 1] : null;
+                const showDateDivider =
+                  !prevMsg || getLocalDateKey(prevMsg.created_at) !== getLocalDateKey(msg.created_at);
                 const isCustomer = msg.sender === 'customer';
                 const mediaSrc = msg.media_drive_id
                   ? `/api/gdrive/files/${encodeURIComponent(msg.media_drive_id)}/media`
@@ -1518,9 +1931,23 @@ export function InboxView({
                   isSimulatedConv || Date.now() - msg.created_at <= 15 * 60 * 1000;
                 const canEdit = !isCustomer && !isDeleted && !msg.media_type && withinEditWindow;
                 const isEditingThis = editingMsgId === msg.id;
+                const isInlineVideoLoaded = Boolean(activeInlineVideoIds[msg.id]);
 
                 const actionButtons = !isEditingThis ? (
                   <div className="flex shrink-0 items-center gap-0.5 self-center opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                    {!isDeleted && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplyTargetMsg(msg);
+                          notifySupervisorActivity();
+                        }}
+                        title="Balas pesan ini (Reply Bubble)"
+                        className="rounded-lg border border-slate-200 bg-white p-1 text-slate-500 shadow-2xs hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
+                      >
+                        <Reply className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     {canEdit && (
                       <button
                         type="button"
@@ -1546,50 +1973,91 @@ export function InboxView({
                 ) : null;
 
                 return (
-                  <div
-                    key={msg.id}
-                    className={`group flex items-end gap-1.5 ${isCustomer ? 'justify-start' : 'justify-end'}`}
-                  >
-                    {!isCustomer && actionButtons}
+                  <div key={msg.id} className="space-y-3">
+                    {showDateDivider && (
+                      <div className="flex justify-center py-1">
+                        <span className="rounded-full border border-slate-200 bg-white/95 px-3 py-0.5 text-[11px] font-semibold text-slate-600 shadow-2xs">
+                          {formatChatDateDivider(msg.created_at)}
+                        </span>
+                      </div>
+                    )}
                     <div
-                      className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-xs ${
-                        isDeleted
-                          ? 'border border-slate-200 bg-slate-100 text-slate-500'
-                          : isCustomer
-                            ? 'border border-slate-200 bg-white text-slate-900'
-                            : msg.sender === 'ai'
-                              ? 'bg-emerald-600 text-white'
-                              : msg.sender === 'ai_assisted'
-                                ? 'bg-indigo-600 text-white'
-                                : 'bg-slate-800 text-white'
+                      ref={(el) => {
+                        messageElRefs.current[msg.id] = el;
+                      }}
+                      className={`group flex items-end gap-1.5 transition ${isCustomer ? 'justify-start' : 'justify-end'} ${
+                        highlightedMsgId === msg.id ? 'rounded-2xl bg-amber-100/70 p-1' : ''
                       }`}
                     >
+                      {!isCustomer && actionButtons}
                       <div
-                        className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold opacity-80"
-                        title={isCustomer ? 'Customer' : csModeHint}
+                        className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-xs ${
+                          isDeleted
+                            ? 'border border-slate-200 bg-slate-100 text-slate-500'
+                            : isCustomer
+                              ? 'border border-slate-200 bg-white text-slate-900'
+                              : msg.sender === 'ai'
+                                ? 'bg-emerald-600 text-white'
+                                : msg.sender === 'ai_assisted'
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-slate-800 text-white'
+                        }`}
                       >
-                        {isCustomer ? (
-                          <>
-                            <User className="h-3 w-3" />
-                            <span>Customer</span>
-                          </>
-                        ) : msg.sender === 'ai' ? (
-                          <>
-                            <Bot className="h-3 w-3" />
-                            <span>Customer Service</span>
-                          </>
-                        ) : msg.sender === 'ai_assisted' ? (
-                          <>
-                            <Sparkles className="h-3 w-3" />
-                            <span>Customer Service</span>
-                          </>
-                        ) : (
-                          <>
-                            <User className="h-3 w-3" />
-                            <span>Customer Service</span>
-                          </>
+                        <div
+                          className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold opacity-80"
+                          title={isCustomer ? 'Customer' : csModeHint}
+                        >
+                          {isCustomer ? (
+                            <>
+                              <User className="h-3 w-3" />
+                              <span>Customer</span>
+                            </>
+                          ) : msg.sender === 'ai' ? (
+                            <>
+                              <Bot className="h-3 w-3" />
+                              <span>Customer Service</span>
+                            </>
+                          ) : msg.sender === 'ai_assisted' ? (
+                            <>
+                              <Sparkles className="h-3 w-3" />
+                              <span>Customer Service</span>
+                            </>
+                          ) : (
+                            <>
+                              <User className="h-3 w-3" />
+                              <span>Customer Service</span>
+                            </>
+                          )}
+                        </div>
+
+                        {!isDeleted && msg.quoted_content && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleJumpToQuotedMessage(
+                                msg.quoted_message_id,
+                                msg.quoted_wa_message_id,
+                              )
+                            }
+                            title="Klik untuk lihat pesan yang dibalas"
+                            className={`mb-2 block w-full rounded-lg border-l-2 px-2.5 py-1.5 text-left text-xs transition ${
+                              isCustomer
+                                ? 'border-emerald-500 bg-slate-100/90 text-slate-700 hover:bg-slate-200/70'
+                                : 'border-emerald-300 bg-black/20 text-white/95 hover:bg-black/30'
+                            }`}
+                          >
+                            <span className="block text-[10px] font-bold opacity-85">
+                              {msg.quoted_sender === 'customer'
+                                ? 'Customer'
+                                : msg.quoted_sender
+                                  ? 'Customer Service'
+                                  : 'Membalas pesan'}
+                            </span>
+                            <span className="mt-0.5 line-clamp-2 block text-[11px] opacity-90">
+                              {msg.quoted_content}
+                            </span>
+                          </button>
                         )}
-                      </div>
 
                       {!isDeleted && msg.media_type && (
                         <div
@@ -1641,9 +2109,10 @@ export function InboxView({
                                     File tetap tersimpan utuh &amp; dapat diunduh langsung.
                                   </p>
                                 </div>
-                              ) : (
+                              ) : isInlineVideoLoaded ? (
                                 <video
                                   controls
+                                  autoPlay
                                   playsInline
                                   preload="metadata"
                                   src={mediaSrc}
@@ -1652,6 +2121,24 @@ export function InboxView({
                                   }
                                   className="max-h-64 w-full rounded-lg bg-black"
                                 />
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setActiveInlineVideoIds((prev) => ({ ...prev, [msg.id]: true }))
+                                  }
+                                  className="flex h-36 w-full min-w-[230px] flex-col items-center justify-center gap-2 rounded-lg bg-slate-900/90 px-4 text-white transition hover:bg-slate-900"
+                                >
+                                  <span className="flex h-11 w-11 items-center justify-center rounded-full bg-emerald-500/90 text-white shadow-md">
+                                    <Play className="ml-0.5 h-5 w-5 fill-current" />
+                                  </span>
+                                  <span className="max-w-full truncate text-xs font-semibold">
+                                    {msg.media_name || 'Putar Video'}
+                                  </span>
+                                  <span className="text-[10px] text-slate-300">
+                                    Klik untuk memutar di sini (hemat koneksi upload)
+                                  </span>
+                                </button>
                               )}
                               <div className="flex items-center justify-between gap-2 px-1 text-[11px]">
                                 <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium">
@@ -1851,7 +2338,10 @@ export function InboxView({
                         </div>
                       )}
 
-                      <div className="mt-1 flex items-center justify-end gap-1 text-[10px] opacity-70">
+                      <div
+                        className="mt-1 flex items-center justify-end gap-1 text-[10px] opacity-70"
+                        title={formatFullDateTimeTooltip(msg.created_at)}
+                      >
                         {msg.edited_at && !isDeleted && <span className="italic">(diedit)</span>}
                         <span>
                           {new Date(msg.created_at).toLocaleTimeString('id-ID', {
@@ -1862,6 +2352,7 @@ export function InboxView({
                       </div>
                     </div>
                     {isCustomer && actionButtons}
+                  </div>
                   </div>
                 );
               })}
@@ -1892,6 +2383,9 @@ export function InboxView({
               }}
               uploadProgress={uploadProgress}
               insertTextSignal={insertTextSignal}
+              replyTargetMsg={replyTargetMsg}
+              onCancelReply={() => setReplyTargetMsg(null)}
+              onSupervisorActivity={() => notifySupervisorActivity()}
             />
           </div>
 
@@ -2327,6 +2821,7 @@ export function InboxView({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

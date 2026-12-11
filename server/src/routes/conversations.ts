@@ -1,6 +1,10 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
+import { resolveDataDir } from '../db/database.js';
 import type { AppRepository } from '../db/repositories.js';
 import type { OrchestratorService } from '../services/orchestrator.js';
 import type { ConversationSort, ConversationTab } from '../types.js';
@@ -17,7 +21,21 @@ const VALID_SORTS = new Set<ConversationSort>([
 ]);
 
 const mediaUpload = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      try {
+        const dir = path.join(resolveDataDir(), 'sent-media');
+        fs.mkdirSync(dir, { recursive: true });
+        cb(null, dir);
+      } catch (err) {
+        cb(err as Error, '');
+      }
+    },
+    filename: (_req, file, cb) => {
+      const safeName = path.basename(file.originalname || 'attachment').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      cb(null, `${crypto.randomUUID()}-${safeName}`);
+    },
+  }),
   limits: { fileSize: 50 * 1024 * 1024 },
 });
 
@@ -93,7 +111,8 @@ export function createConversationsRouter(
       beforeId,
     });
     const pendingDraft = repo.getLatestPendingDraft(jid);
-    res.json({ conversation, messages, messagePagination, pendingDraft });
+    const autoAnswerState = orchestrator.getAutoAnswerState(jid);
+    res.json({ conversation, messages, messagePagination, pendingDraft, autoAnswerState });
   });
 
   router.get('/:jid/messages', (req, res) => {
@@ -163,6 +182,7 @@ export function createConversationsRouter(
     directiveUsed: z.string().optional(),
     draftId: z.string().optional(),
     ragSources: z.array(z.any()).optional(),
+    replyToMessageId: z.string().optional(),
   });
 
   router.post('/:jid/send', async (req, res) => {
@@ -178,6 +198,7 @@ export function createConversationsRouter(
         directiveUsed: parsed.data.directiveUsed,
         draftId: parsed.data.draftId,
         ragSources: parsed.data.ragSources,
+        replyToMessageId: parsed.data.replyToMessageId,
       });
       res.json(result);
     } catch (err) {
@@ -188,6 +209,7 @@ export function createConversationsRouter(
   const sendDriveMediaSchema = z.object({
     fileId: z.string().min(1, 'File ID wajib diisi'),
     caption: z.string().optional(),
+    replyToMessageId: z.string().optional(),
   });
 
   router.post('/:jid/send-drive-media', async (req, res) => {
@@ -210,6 +232,7 @@ export function createConversationsRouter(
   const sendLocalMediaSchema = z.object({
     filePath: z.string().min(1, 'Path file lokal wajib diisi'),
     caption: z.string().optional(),
+    replyToMessageId: z.string().optional(),
   });
 
   router.post('/:jid/send-local-media', async (req, res) => {
@@ -238,15 +261,25 @@ export function createConversationsRouter(
       return;
     }
     const caption = typeof req.body?.caption === 'string' ? req.body.caption : undefined;
+    const replyToMessageId =
+      typeof req.body?.replyToMessageId === 'string' && req.body.replyToMessageId.trim()
+        ? req.body.replyToMessageId.trim()
+        : undefined;
     try {
       const result = await orchestrator.sendUploadedMediaMessage(jid, {
-        buffer: file.buffer,
+        filePath: file.path || undefined,
+        buffer: file.path ? undefined : file.buffer,
+        size: file.size,
         fileName: file.originalname || 'attachment',
         mimeType: file.mimetype,
         caption,
+        replyToMessageId,
       });
       res.json(result);
     } catch (err) {
+      if (file.path) {
+        fs.promises.unlink(file.path).catch(() => {});
+      }
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Gagal mengirim file lampiran',
       });
@@ -293,6 +326,17 @@ export function createConversationsRouter(
     }
   });
 
+  router.post('/:jid/supervisor-activity', (req, res) => {
+    const jid = decodeURIComponent(req.params.jid);
+    const conv = repo.getConversation(jid);
+    if (!conv) {
+      res.status(404).json({ error: 'Percakapan tidak ditemukan' });
+      return;
+    }
+    const autoAnswerState = orchestrator.registerSupervisorActivity(jid);
+    res.json({ ok: true, autoAnswerState });
+  });
+
   router.post('/:jid/mark-answered', (req, res) => {
     const jid = decodeURIComponent(req.params.jid);
     const updated = repo.markConversationAnswered(jid);
@@ -300,6 +344,7 @@ export function createConversationsRouter(
       res.status(404).json({ error: 'Percakapan tidak ditemukan' });
       return;
     }
+    orchestrator.cancelAutoAnswer(jid);
     res.json({ conversation: updated });
   });
 

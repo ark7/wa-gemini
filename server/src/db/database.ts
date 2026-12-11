@@ -238,6 +238,28 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS sla_alarm_logs (
+      id TEXT PRIMARY KEY,
+      conversation_jid TEXT NOT NULL,
+      customer_name TEXT NOT NULL DEFAULT '',
+      customer_phone TEXT NOT NULL DEFAULT '',
+      preset_id TEXT NOT NULL,
+      rule_id TEXT NOT NULL,
+      level TEXT NOT NULL,
+      target_phone TEXT NOT NULL,
+      unanswered_since INTEGER NOT NULL,
+      wait_minutes INTEGER NOT NULL,
+      message_preview TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'sent',
+      error_message TEXT NOT NULL DEFAULT '',
+      sent_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sla_alarm_dedup
+      ON sla_alarm_logs(conversation_jid, rule_id, unanswered_since, target_phone, sent_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sla_alarm_sent_at
+      ON sla_alarm_logs(sent_at DESC);
+
     CREATE TABLE IF NOT EXISTS kb_sources (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -288,7 +310,17 @@ export function createDatabase(dbPath?: string): DatabaseSync {
 
   const msgCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
   const existingMsgCols = new Set(msgCols.map((c) => c.name));
-  for (const col of ['media_type', 'media_name', 'media_mime', 'media_drive_id', 'media_local_path']) {
+  for (const col of [
+    'media_type',
+    'media_name',
+    'media_mime',
+    'media_drive_id',
+    'media_local_path',
+    'quoted_message_id',
+    'quoted_wa_message_id',
+    'quoted_sender',
+    'quoted_content',
+  ]) {
     if (!existingMsgCols.has(col)) {
       db.exec(`ALTER TABLE messages ADD COLUMN ${col} TEXT`);
     }
@@ -347,10 +379,15 @@ function seedDefaults(db: DatabaseSync) {
     claude_model: process.env.CLAUDE_CHAT_MODEL || 'claude-sonnet-4-5',
     claude_base_url: 'https://api.anthropic.com/v1',
     ai_enabled: 'true',
+    ai_auto_answer_enabled: 'false',
+    ai_auto_answer_delay_seconds: '60',
     default_ai_mode: 'hybrid',
     debounce_ms: '2500',
     auto_pause_on_human_reply: 'true',
     ignore_groups: 'true',
+    sla_alarm_enabled: 'false',
+    sla_alarm_active_preset_id: 'preset-standard-cs',
+    sla_alarm_presets_json: '',
     business_name: 'Toko Kami',
     sales_persona_notes:
       'Ramah, solutif, jujur terhadap data produk, menjawab singkat & jelas khas chat WhatsApp, dan proaktif mengarahkan closing.',

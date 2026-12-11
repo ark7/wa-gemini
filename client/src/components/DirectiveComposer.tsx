@@ -8,6 +8,7 @@ import {
   Loader2,
   Music,
   Paperclip,
+  Reply,
   Send,
   Smile,
   Sparkles,
@@ -15,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { detectViewerTab, extractDroppedFiles, readDragPayload } from '../lib/dnd';
-import type { CustomMemeItem, DraftMessage, RagSourceRef } from '../types';
+import type { ChatMessage, CustomMemeItem, DraftMessage, RagSourceRef } from '../types';
 import { EmojiMemePicker } from './EmojiMemePicker';
 import { GuideHelpButton } from './GuideHelpButton';
 
@@ -107,6 +108,9 @@ interface DirectiveComposerProps {
   onDropHandled?: () => void;
   uploadProgress?: UploadSendProgress | null;
   insertTextSignal?: { text: string; target: 'reply' | 'directive'; nonce: number } | null;
+  replyTargetMsg?: ChatMessage | null;
+  onCancelReply?: () => void;
+  onSupervisorActivity?: () => void;
 }
 
 function isFailedAiDraftContent(text?: string | null): boolean {
@@ -138,6 +142,9 @@ export function DirectiveComposer({
   onDropHandled,
   uploadProgress = null,
   insertTextSignal = null,
+  replyTargetMsg = null,
+  onCancelReply,
+  onSupervisorActivity,
 }: DirectiveComposerProps) {
   const [directive, setDirective] = useState('');
   const [messageText, setMessageText] = useState('');
@@ -163,6 +170,18 @@ export function DirectiveComposer({
   }, [conversationJid]);
 
   useEffect(() => {
+    if (!replyTargetMsg) return;
+    textareaRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCancelReply?.();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [replyTargetMsg, onCancelReply]);
+
+  useEffect(() => {
     if (pendingDraft && !isFailedAiDraftContent(pendingDraft.content)) {
       setActiveDraft(pendingDraft);
       setMessageText(pendingDraft.content);
@@ -183,6 +202,7 @@ export function DirectiveComposer({
   }, [showEmojiPicker]);
 
   const insertInlineAtCursor = (textToInsert: string, addNewlines: boolean) => {
+    onSupervisorActivity?.();
     const el = textareaRef.current;
     const start = el?.selectionStart ?? messageText.length;
     const end = el?.selectionEnd ?? messageText.length;
@@ -215,6 +235,7 @@ export function DirectiveComposer({
   const insertTextIntoDirective = (textToInsert: string) => {
     const clean = textToInsert.trim();
     if (!clean) return;
+    onSupervisorActivity?.();
     setDirective((prev) => (prev.trim() ? `${prev.trim()} — ${clean}` : clean));
     requestAnimationFrame(() => directiveRef.current?.focus());
   };
@@ -232,6 +253,7 @@ export function DirectiveComposer({
   const handleComposeWithAi = async (customDirective?: string) => {
     const dir = (customDirective ?? directive).trim();
     if (!dir) return;
+    onSupervisorActivity?.();
     setGenerating(true);
     setError(null);
     try {
@@ -296,6 +318,7 @@ export function DirectiveComposer({
 
   const stageOsFiles = (files: File[]) => {
     if (!onAddPendingAttachments || files.length === 0) return;
+    onSupervisorActivity?.();
     const items: PendingAttachmentItem[] = files.map((file) => {
       const mimeType = file.type || 'application/octet-stream';
       const needsPreview =
@@ -316,6 +339,7 @@ export function DirectiveComposer({
   };
 
   const handleSelectLocalMeme = (meme: CustomMemeItem) => {
+    onSupervisorActivity?.();
     onAddPendingAttachments?.([
       {
         id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -384,6 +408,30 @@ export function DirectiveComposer({
 
   return (
     <div className="border-t border-slate-200 bg-white p-3.5">
+      {replyTargetMsg && (
+        <div className="mb-2 flex items-start justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs">
+          <div className="min-w-0 flex-1 border-l-2 border-emerald-600 pl-2.5">
+            <div className="flex items-center gap-1 text-[10px] font-bold text-emerald-800">
+              <Reply className="h-3 w-3 shrink-0" />
+              <span>
+                Membalas {replyTargetMsg.sender === 'customer' ? 'Customer' : 'Customer Service'}
+              </span>
+            </div>
+            <p className="mt-0.5 truncate text-[11px] text-slate-700">
+              {replyTargetMsg.content}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onCancelReply?.()}
+            title="Batalkan balas pesan (Esc)"
+            className="shrink-0 rounded p-0.5 text-slate-500 hover:bg-emerald-100 hover:text-slate-800"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {activeDraft?.escalation_reason && (
         <div className="mb-2.5 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
@@ -602,7 +650,11 @@ export function DirectiveComposer({
             ref={directiveRef}
             type="text"
             value={directive}
-            onChange={(e) => setDirective(e.target.value)}
+            onFocus={() => onSupervisorActivity?.()}
+            onChange={(e) => {
+              setDirective(e.target.value);
+              onSupervisorActivity?.();
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
@@ -653,7 +705,10 @@ export function DirectiveComposer({
 
           <button
             type="button"
-            onClick={() => setShowEmojiPicker((v) => !v)}
+            onClick={() => {
+              onSupervisorActivity?.();
+              setShowEmojiPicker((v) => !v);
+            }}
             title="Pilih Emoji / Icon atau Meme & Stiker CS"
             className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition ${
               showEmojiPicker
@@ -684,7 +739,12 @@ export function DirectiveComposer({
           ref={textareaRef}
           rows={3}
           value={messageText}
-          onChange={(e) => setMessageText(e.target.value)}
+          onFocus={() => onSupervisorActivity?.()}
+          onChange={(e) => {
+            setMessageText(e.target.value);
+            onSupervisorActivity?.();
+          }}
+          onPaste={() => onSupervisorActivity?.()}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
               e.preventDefault();
